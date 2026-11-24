@@ -178,6 +178,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     if (hash === "#champions") return { view: "champions" };
     if (hash === "#manage") return { view: "manage" };
     if (hash === "#calendar") return { view: "calendar" };
+    if (hash === "#playoffs") return { view: "playoffs" };
     if (hash === "#game") return { view: "game" };
     if (hash === "#impressum") return { view: "legal", kind: "impressum" };
     if (hash === "#datenschutz") return { view: "legal", kind: "datenschutz" };
@@ -5433,6 +5434,186 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   let curScrollY = 0;
   window.addEventListener("scroll", () => { curScrollY = window.scrollY; }, { passive: true });
   let animateReschedId = null; // nur beim Ausklappen den Einblend-Effekt zeigen
+  // ==================================================================
+  // PLAYOFFS: Übersicht über alle Teams, die uns in den Auf-/Abstiegs-Playoffs zugelost werden könnten
+  // (Absteiger aus Div 4 und Aufsteiger aus Div 5, jeweils nach Gruppen). Grunddaten sind fest hinterlegt,
+  // Änderungen (Name, OP.GG-Multisearch, DQ) und geladene Ränge liegen im Team-Stand unter state.playoffs.
+  // ==================================================================
+  const PO_SEED = "4.1:207624-corvus-gaming-pax,108242-neko-elite,202928-phoenix-trident\n4.2:191966-wannabe-cult-bloodthirsty-sheep,209010-papua-pupua-ascension\n4.3:153766-teambash,184333-mt1-impulse\n4.4:212586-ultra-instinct-crew-hydra,192610-esports-cologne-senioren\n4.5:154958-420-happy-dinosaurs,!124975-tau-intsport\n4.6:207913-es-gibt-weiden,!209165-newages-esports\n4.7:211284-the-green-berets,204316-heiwa-raczon\n4.8:173655-prismatic-nebula,109919-black-lion-unleashed\n4.9:208311-blue-balls,206091-demon-king-impulse\n4.10:201246-project-zenith,207881-senru,200762-ssp-overdrive\n4.11:207091-senru-minions,!169294-frostfire-esports\n4.12:!211989-1984-boesch-720-mediterranee,!212378-marbachair\n5.1:208721-navera-main,206924-frost-trident\n5.2:191618-slash-pause,149542-420-peen-squad\n5.3:212127-aim-high,115345-gurkis\n5.4:144408-oh-my-gawd,208077-arcticblaze-veira\n5.5:212473-ultra-instinct-crew-phoenix,212417-elektrolyse-amp-soehne\n5.6:206838-purple-emperor-lizards-unleashed,207642-wannabe-cult-kaleidos\n5.7:118672-playing-gulls,211739-late-night-limitless\n5.8:184377-kreisliga-esports,212823-uncs-still-got-it\n5.9:207807-shinzui-fubuki,211813-wait-were-goated\n5.10:118189-boosted-muchachos,196854-emrys-esports\n5.11:212436-team-radical-elite,135200-lunar-eclipse-azure\n5.12:212182-demon-king-alpha,102106-lemmings\n5.13:212368-abyssal-lakers,213001-int-it-to-win-it\n5.14:207390-late-night-prodigies,211892-austrian-supremacy\n5.15:206828-sf-glorp,212237-reveal-multigaming-talents\n5.16:211917-granddaddy-purple,211897-feral-rift-racoons\n5.17:197678-prismatic-aurora,204091-rot-weiss-erfurt-shift\n5.18:200666-alemannia-aachen-darmstadtium,210823-reveal-multigaming-rising\n5.19:212525-ghost-impact-gaming-peacocks,186621-jausi-krieger\n5.20:206167-edag-engineering,211603-midlife-macro-masters-t2\n5.21:90392-bs-esports,129154-1-berliner-esport-club-e-v-team-red\n5.22:207892-dg-andalf,211796-bielefeld-esports-alliance-zenkai\n5.23:136468-reisegruppe-sonnenblume,212746-ark-lotus\n5.24:212002-e-sport-cybernetics,185869-teampermamad\n5.25:211534-heisl,213060-fuse\n5.26:207571-omni-falcons,207603-usi-avalanches\n5.27:212720-area-of-effect,183341-randomly-inting-people\n5.28:212938-monarchy,211256-hamburger-haertefaelle\n5.29:202122-ark-ark-rnb,207361-bootz-dark\n5.30:177843-wo-ist-der-grinder,212129-ghost-impact-gaming-academy\n5.31:194398-akasara-claws,212311-nidalees-zeachnkas";
+  const PO_PL_BASE = "https://www.primeleague.gg/de/leagues/prm/3227-fall-split-202627/teams/";
+  // Teamname aus dem Link-Teil raten ("207624-corvus-gaming-pax" -> "Corvus Gaming Pax"); in der App änderbar
+  const poNameFromSlug = slug => slug.replace(/^\d+-/, "").split("-").map(w => /^\d+$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+  function poGroups(){
+    return PO_SEED.split("\n").map(line => {
+      const [id, list] = line.split(":"), div = +id.split(".")[0];
+      return { id: id, div: div, teams: list.split(",").map(x => { const dq = x.charAt(0) === "!", slug = dq ? x.slice(1) : x; return { id: slug.split("-")[0], slug: slug, dq0: dq }; }) };
+    });
+  }
+  // Teamdaten: Grundwerte + Änderungen aus der Datenbank
+  function poTeam(t){
+    const o = (((state.playoffs || {}).teams) || {})[t.id] || {};
+    return { id: t.id, name: o.name || poNameFromSlug(t.slug), url: PO_PL_BASE + t.slug, dq: o.dq != null ? !!o.dq : t.dq0, multi: o.multi || "", players: o.players || [], at: o.at || "" };
+  }
+  function poOwnId(){ const m = String(plTeamLink() || "").match(/\/teams\/(\d+)-/); return m ? m[1] : ""; }
+  // Rang als Zahl (für Durchschnitt und Sortierung): Iron IV = 0, jede Division 100, Master ab 2800 + LP
+  const PO_TIERS = ["iron", "bronze", "silver", "gold", "platinum", "emerald", "diamond"];
+  function rankScore(rank, lp){
+    if (!rank || rank === "Unranked") return null;
+    const p = String(rank).split(" "), t = p[0].toLowerCase(), l = +lp || 0;
+    if (t === "master" || t === "grandmaster" || t === "challenger") return 2800 + l;
+    const ti = PO_TIERS.indexOf(t); if (ti < 0) return null;
+    const div = { IV: 0, III: 1, II: 2, I: 3 }[p[1]] || 0;
+    return ti * 400 + div * 100 + Math.min(l, 99);
+  }
+  function scoreRank(s){
+    if (s == null) return "";
+    if (s >= 2800) return "Master";
+    const ti = Math.min(6, Math.floor(s / 400)), div = Math.floor((s - ti * 400) / 100);
+    const T = PO_TIERS[ti]; return T.charAt(0).toUpperCase() + T.slice(1) + " " + ["IV", "III", "II", "I"][div];
+  }
+  // Durchschnitt über die besten 5 gerankten Spieler (Ersatzspieler ziehen den Schnitt sonst runter)
+  function poAvg(team){
+    const sc = team.players.map(p => rankScore(p.rank, p.lp)).filter(x => x != null).sort((a, b) => b - a).slice(0, 5);
+    return sc.length ? Math.round(sc.reduce((a, b) => a + b, 0) / sc.length) : null;
+  }
+  function poParseMulti(txt){
+    txt = String(txt || "").trim(); if (!txt) return [];
+    let region = "euw", names = txt;
+    const m = txt.match(/op\.gg\/(?:[a-z]{2}\/)?(?:lol\/)?multisearch\/([a-z0-9]+)/i);
+    if (m){ region = m[1].toLowerCase(); try { names = new URL(withProtocol(txt)).searchParams.get("summoners") || ""; } catch (e) { names = ""; } }
+    const out = [], seen = new Set();
+    names.split(/[,\n]/).forEach(s => {
+      s = s.trim(); const i = s.lastIndexOf("#"); if (i <= 0 || i === s.length - 1) return;
+      const g = { region: region, name: s.slice(0, i).trim().normalize("NFC"), tag: s.slice(i + 1).trim().normalize("NFC") };
+      const k = riotKey(g); if (!seen.has(k)){ seen.add(k); out.push(g); }
+    });
+    return out.slice(0, 10);
+  }
+  const PO = { tab: "all", view: "groups", hideDq: true, open: {}, busy: false };
+  try { const s = JSON.parse(localStorage.getItem("po_view") || "{}"); ["tab", "view"].forEach(k => { if (s[k]) PO[k] = s[k]; }); if (s.hideDq != null) PO.hideDq = !!s.hideDq; } catch (e) {}
+  function poSaveView(){ try { localStorage.setItem("po_view", JSON.stringify({ tab: PO.tab, view: PO.view, hideDq: PO.hideDq })); } catch (e) {} }
+  function poSetTeam(id, patch){
+    mutateState(s => { s.playoffs = s.playoffs || {}; s.playoffs.teams = s.playoffs.teams || {}; s.playoffs.teams[id] = Object.assign({}, s.playoffs.teams[id] || {}, patch); });
+  }
+  // Ränge über den lokalen Helfer holen (nur lokal); mehrere Teams nacheinander
+  async function poLoadRanks(ids){
+    if (PO.busy || !RIOT.on) return;
+    const all = poGroups().flatMap(g => g.teams).map(poTeam);
+    const todo = all.filter(t => ids.includes(t.id) && poParseMulti(t.multi).length);
+    if (!todo.length){ riotSetStatus("Playoffs: keine OP.GG-Multisearch-Links hinterlegt."); render(); return; }
+    PO.busy = true; let n = 0;
+    for (const t of todo){
+      n++; riotSetStatus("Playoffs: Ränge laden " + n + "/" + todo.length + " (" + t.name + ") …"); render();
+      const list = poParseMulti(t.multi);
+      try {
+        const r = await fetch("/riot/ranks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ players: list }) });
+        const j = await r.json(), by = {};
+        (j.results || []).forEach(x => { by[x.key] = x; });
+        const players = list.map(g => { const x = by[riotKey(g)] || {}; return { n: g.name, t: g.tag, r: g.region, rank: x.rank || (x.error ? "" : "Unranked"), lp: x.lp || 0, err: x.error || "" }; });
+        poSetTeam(t.id, { players: players, at: isoToday() });
+      } catch (e){ riotSetStatus("Playoffs: Fehler bei " + t.name + ": " + (e.message || e)); }
+    }
+    PO.busy = false;
+    riotSetStatus("Playoffs: Ränge für " + todo.length + " Team(s) geladen."); render();
+  }
+  function poTeamHtml(t, own, inOwnGroup){
+    const avg = poAvg(t), avgR = scoreRank(avg);
+    const multiOk = poParseMulti(t.multi).length > 0;
+    const open = !!PO.open[t.id];
+    let h = '<div class="po-team' + (own ? " own" : "") + (t.dq ? " dq" : "") + (open ? " open" : "") + '">';
+    h += '<div class="po-team-head">' +
+      '<button type="button" class="po-tname" data-po-toggle="' + t.id + '" title="' + escapeHtml(t.name + (t.players.length ? " · Spieler anzeigen" : "")) + '"' + (t.players.length ? "" : " disabled") + '>' + escapeHtml(t.name) + (own ? ' <span class="po-own">Wir</span>' : '') + (t.dq ? ' <span class="po-dq">DQ</span>' : '') + '</button>' +
+      '<span class="po-avg" title="' + escapeHtml(avg != null ? "Schnitt der besten 5: " + avgR : "Noch keine Ränge") + '">' + (avg != null ? rankIconHtml(avgR, "po-rankico") + '<span>' + rankShort(avgR) + '</span>' : '<span class="po-na">–</span>') + '</span>' +
+      '<span class="po-links">' +
+        '<a href="' + escapeHtml(t.url) + '" target="_blank" rel="noopener noreferrer" title="Prime-League-Seite"><img src="' + ICON_PRIMELEAGUE + '" alt="PL"></a>' +
+        (multiOk ? '<a href="' + escapeHtml(withProtocol(t.multi)) + '" target="_blank" rel="noopener noreferrer" title="OP.GG Multisearch"><img src="' + ICON_OPGG + '" alt="OP.GG"></a>' : '<span class="po-nolink" title="Kein Multisearch-Link"><img src="' + ICON_OPGG + '" alt=""></span>') +
+        (isAdmin() ? '<button type="button" class="po-edit" data-po-edit="' + t.id + '" title="Team bearbeiten">' + ICO.pen + '</button>' : '') +
+        (RIOT.on && multiOk ? '<button type="button" class="po-edit" data-po-load="' + t.id + '"' + (PO.busy ? " disabled" : "") + ' title="Ränge laden">' + REF_ICON + '</button>' : '') +
+      '</span></div>';
+    if (open && t.players.length){
+      const sorted = t.players.slice().sort((a, b) => (rankScore(b.rank, b.lp) || -1) - (rankScore(a.rank, a.lp) || -1));
+      h += '<div class="po-players">' + sorted.map(p => '<a class="po-p" href="https://op.gg/lol/summoners/' + encodeURIComponent(p.r || "euw") + '/' + encodeURIComponent(p.n + "-" + p.t) + '" target="_blank" rel="noopener noreferrer">' +
+        '<span class="po-pn">' + escapeHtml(p.n) + '<em>#' + escapeHtml(p.t) + '</em></span>' +
+        '<span class="po-pr">' + (p.err ? '<span class="po-na" title="' + escapeHtml(p.err) + '">?</span>' : rankIconHtml(p.rank, "po-rankico") + escapeHtml(p.rank === "Unranked" ? "Unranked" : rankShort(p.rank) + " · " + p.lp + " LP")) + '</span></a>').join("") +
+        (t.at ? '<div class="po-at">Stand ' + isoDe(t.at) + '</div>' : '') + '</div>';
+    }
+    return h + '</div>';
+  }
+  function renderPlayoffs(){
+    const el = document.getElementById("viewPlayoffs"); if (!el) return;
+    const own = poOwnId();
+    const groups = poGroups().map(g => Object.assign({}, g, { teams: g.teams.map(poTeam) }));
+    const ownGroup = groups.find(g => g.teams.some(t => t.id === own));
+    const vis = t => !(PO.hideDq && t.dq);
+    const tabs = [["all", "Alle"], ["4", "Div 4 Absteiger"], ["5", "Div 5 Aufsteiger"]];
+    const inTab = g => PO.tab === "all" || String(g.div) === PO.tab;
+    const allTeams = groups.filter(inTab).flatMap(g => g.teams.filter(vis).map(t => ({ t: t, g: g })));
+    const withMulti = allTeams.filter(x => poParseMulti(x.t.multi).length).length, withRanks = allTeams.filter(x => x.t.players.length).length;
+    let h = '<div class="nav-links"><a href="#" class="back-link">' + ICO.left + ' Hauptseite</a></div>';
+    h += '<h2 class="section-heading">Playoffs</h2>';
+    h += '<p class="manage-hint po-intro">Alle Teams, die uns in den Auf- und Abstiegs-Playoffs zugelost werden könnten: die Absteiger aus Div 4 und die Aufsteiger aus Div 5, nach Gruppen. Der Rang-Schnitt zählt die besten 5 Spieler. ' +
+      withMulti + ' von ' + allTeams.length + ' Teams haben einen Multisearch-Link, ' + withRanks + ' haben Ränge.</p>';
+    h += '<div class="po-bar">' +
+      '<span class="rc-seg">' + tabs.map(([k, l]) => '<button type="button" data-po-tab="' + k + '" class="' + (PO.tab === k ? "on" : "") + '">' + l + '</button>').join("") + '</span>' +
+      '<span class="rc-seg"><button type="button" data-po-view="groups" class="' + (PO.view === "groups" ? "on" : "") + '">Gruppen</button><button type="button" data-po-view="list" class="' + (PO.view === "list" ? "on" : "") + '">Nach Rang</button></span>' +
+      '<label class="po-check"><input type="checkbox" data-po-dq' + (PO.hideDq ? " checked" : "") + '> DQ ausblenden</label>' +
+      (RIOT.on ? '<button type="button" class="btn small" data-po-loadall' + (PO.busy ? " disabled" : "") + '>Alle Ränge laden</button>' : '') +
+    '</div>';
+    if (PO.view === "list"){
+      const rows = allTeams.slice().sort((a, b) => (poAvg(b.t) ?? -1) - (poAvg(a.t) ?? -1));
+      h += '<div class="po-list">' + rows.map((x, i) => '<div class="po-li"><span class="po-rank">' + (poAvg(x.t) != null ? i + 1 : "–") + '</span><span class="po-gid">' + x.g.id + '</span>' + poTeamHtml(x.t, x.t.id === own) + '</div>').join("") + '</div>';
+    } else {
+      [4, 5].filter(d => PO.tab === "all" || String(d) === PO.tab).forEach(d => {
+        h += '<h3 class="po-div">' + (d === 4 ? "Div 4 · Absteiger" : "Div 5 · Aufsteiger") + '</h3><div class="po-grid">';
+        groups.filter(g => g.div === d).forEach(g => {
+          const ts = g.teams.filter(vis); if (!ts.length) return;
+          const mine = ownGroup && ownGroup.id === g.id;
+          h += '<section class="po-group' + (mine ? " own" : "") + '"><div class="po-ghead"><span>Gruppe ' + g.id + '</span>' + (mine ? '<span class="po-own">Unsere Gruppe</span>' : '') + '</div>' + ts.map(t => poTeamHtml(t, t.id === own)).join("") + '</section>';
+        });
+        h += '</div>';
+      });
+    }
+    el.innerHTML = h;
+  }
+  function openPoEditModal(id){
+    const base = poGroups().flatMap(g => g.teams).find(t => t.id === id); if (!base) return;
+    const t = poTeam(base);
+    const overlay = document.getElementById("modalOverlay"), box = document.getElementById("modalBox");
+    openModalTarget = { kind: "po-edit" };
+    box.className = "modal-box";
+    box.innerHTML = '<div class="modal-head"><h3>Team bearbeiten</h3><button class="modal-close" id="modalCloseBtn" type="button">' + ICO.x + '</button></div>' +
+      '<div class="modal-section-title">Name</div><input type="text" id="poName" style="width:100%" value="' + escapeHtml(t.name) + '">' +
+      '<div class="modal-section-title">OP.GG-Multisearch</div><input type="text" id="poMulti" style="width:100%" placeholder="https://op.gg/de/lol/multisearch/euw?summoners=…" value="' + escapeHtml(t.multi) + '">' +
+      '<div class="gt-msg" id="poMultiMsg"></div>' +
+      '<label class="modal-check"><input type="checkbox" id="poDq"' + (t.dq ? " checked" : "") + '> Disqualifiziert (DQ)</label>' +
+      '<p class="manage-hint"><a href="' + escapeHtml(t.url) + '" target="_blank" rel="noopener noreferrer">Prime-League-Seite öffnen</a></p>' +
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="btn small" type="button" id="poCancel">Abbrechen</button><button class="btn small" type="button" id="poSave">Speichern</button></div>';
+    overlay.style.display = "flex"; overlay.classList.remove("closing");
+    const $ = i => document.getElementById(i);
+    const chk = () => { const v = $("poMulti").value.trim(), n = poParseMulti(v).length; $("poMultiMsg").textContent = v ? (n ? n + " Spieler erkannt" : "Kein gültiger Multisearch-Link") : ""; };
+    $("poMulti").addEventListener("input", chk); chk();
+    $("poCancel").addEventListener("click", closeModal); $("modalCloseBtn").addEventListener("click", closeModal);
+    $("poSave").addEventListener("click", () => {
+      const multi = $("poMulti").value.trim(), patch = { name: $("poName").value.trim() || poNameFromSlug(base.slug), multi: multi, dq: $("poDq").checked };
+      if (multi !== t.multi){ patch.players = []; patch.at = ""; }
+      closeModal(); poSetTeam(id, patch);
+      if (multi && multi !== t.multi && RIOT.on) setTimeout(() => poLoadRanks([id]), 50);
+    });
+  }
+  document.addEventListener("click", e => {
+    const v = document.getElementById("viewPlayoffs"); if (!v || !v.contains(e.target)) return;
+    const b = e.target.closest("[data-po-tab],[data-po-view],[data-po-toggle],[data-po-edit],[data-po-load],[data-po-loadall]"); if (!b) return;
+    if (b.dataset.poTab){ PO.tab = b.dataset.poTab; poSaveView(); renderPlayoffs(); }
+    else if (b.dataset.poView){ PO.view = b.dataset.poView; poSaveView(); renderPlayoffs(); }
+    else if (b.dataset.poToggle){ PO.open[b.dataset.poToggle] = !PO.open[b.dataset.poToggle]; renderPlayoffs(); }
+    else if (b.dataset.poEdit) openPoEditModal(b.dataset.poEdit);
+    else if (b.dataset.poLoad) poLoadRanks([b.dataset.poLoad]);
+    else if (b.hasAttribute("data-po-loadall")) poLoadRanks(poGroups().flatMap(g => g.teams).map(t => t.id));
+  });
+  document.addEventListener("change", e => {
+    if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-po-dq")){ PO.hideDq = e.target.checked; poSaveView(); renderPlayoffs(); }
+  });
+
   function render(){
     if (!state) return;
     if (window.__closeCtl) window.__closeCtl();
@@ -5450,6 +5631,10 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     const manageEl = document.getElementById("viewManage");
     const legalEl = document.getElementById("viewLegal");
     const calEl = document.getElementById("viewCalendar");
+    const poEl = document.getElementById("viewPlayoffs");
+    if (poEl) poEl.style.display = "none";
+    const poBtn = document.getElementById("poBtn");
+    if (poBtn){ poBtn.classList.toggle("on", route.view === "playoffs"); poBtn.setAttribute("href", route.view === "playoffs" ? "#" : "#playoffs"); poBtn.title = route.view === "playoffs" ? "Hauptseite" : "Playoffs"; }
     const gameEl = document.getElementById("viewGame");
     if (gameEl) gameEl.style.display = "none";
     const gameBtn = document.getElementById("gameBtn");
@@ -5491,6 +5676,9 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     } else if (route.view === "game" && RIOT.on && gameEl){
       gameEl.style.display = "";
       renderGameTest(gameEl);
+    } else if (route.view === "playoffs" && poEl){
+      poEl.style.display = "";
+      renderPlayoffs();
     } else if (route.view === "calendar"){
       calEl.style.display = "";
       // beim Öffnen (oder nach Nutzerwechsel) den Kalender der angemeldeten Person wählen
@@ -5510,7 +5698,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     }
 
     if (openModalTarget){
-      if (openModalTarget.kind === "matchday-add" || openModalTarget.kind === "cal-entry" || openModalTarget.kind === "cal-proposal" || openModalTarget.kind === "pl-paste") { /* Eingabeformular bleibt unverändert stehen */ }
+      if (openModalTarget.kind === "matchday-add" || openModalTarget.kind === "cal-entry" || openModalTarget.kind === "cal-proposal" || openModalTarget.kind === "pl-paste" || openModalTarget.kind === "po-edit") { /* Eingabeformular bleibt unverändert stehen */ }
       else if (openModalTarget.kind === "matchday-edit") openMatchdayEditModal(openModalTarget.matchdayId);
       else openRescheduleModal(openModalTarget.matchdayId, openModalTarget.proposalId);
     }
@@ -5522,7 +5710,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       requestAnimationFrame(() => { if (location.hash === renderKey && Math.abs(window.scrollY - keepY) > 2) window.scrollTo(0, keepY); });
     }
     if (lastRenderKey !== null && lastRenderKey !== renderKey){
-      const vis = [mainEl, playerEl, championsEl, draftEl, manageEl, calEl, gameEl, legalEl].filter(Boolean).find(el => el.style.display !== "none");
+      const vis = [mainEl, playerEl, championsEl, draftEl, manageEl, calEl, poEl, gameEl, legalEl].filter(Boolean).find(el => el.style.display !== "none");
       if (vis) fadeIn(vis, 8);
     }
     if (lastRenderKey !== null && lastRenderKey !== renderKey){

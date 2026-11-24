@@ -3250,3 +3250,49 @@ button, input, select, textarea { font-family: inherit; }
 .dchamp .mk-m img { filter: drop-shadow(0 0 1px rgba(0,0,0,.95)) drop-shadow(0 0 1.5px rgba(0,0,0,.8)); }
 /* Stand der Daten auf den Übersichtskarten (eigene Spieler) */
 .rc.compact .rc-foot.rc-foot-c { display: flex; margin-top: 6px; font-size: .7rem; }
+
+/* ---------- Playoffs-Übersicht ---------- */
+.po-intro { max-width: 900px; margin: -6px 0 14px; }
+.po-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 18px; }
+.po-bar .rc-seg { margin-left: 0; }
+.po-bar .rc-seg button { padding: 6px 12px; font-size: .8rem; }
+.po-bar .rc-seg button.on { background: var(--text); color: var(--bg); }
+.po-check { display: inline-flex; align-items: center; gap: 6px; font-size: .85rem; cursor: pointer; }
+.po-div { margin: 22px 0 10px; font-size: 1.05rem; letter-spacing: .04em; }
+.po-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; }
+.po-group { border: 1px solid var(--border); background: var(--panel); padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+.po-group.own { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.po-ghead { display: flex; align-items: center; justify-content: space-between; font-size: .75rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); padding: 0 2px 2px; }
+.po-own { display: inline-block; padding: 1px 6px; background: var(--accent); color: #fff; font-size: .66rem; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; vertical-align: middle; }
+.po-dq { display: inline-block; padding: 1px 5px; border: 1px solid var(--no, #e0533f); color: var(--no, #e0533f); font-size: .66rem; font-weight: 700; vertical-align: middle; }
+.po-team { border: 1px solid var(--border); background: rgba(0,0,0,.18); }
+.po-team.own { border-color: var(--accent); }
+.po-team.dq { opacity: .5; }
+.po-team-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; min-height: 34px; }
+.po-tname { flex: 1; min-width: 0; text-align: left; background: none; border: 0; color: var(--text); font: inherit; font-weight: 700; font-size: .92rem; padding: 0; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.po-tname:disabled { cursor: default; }
+.po-team.open .po-tname { color: var(--accent); }
+.po-avg { display: inline-flex; align-items: center; gap: 4px; font-weight: 700; font-size: .82rem; min-width: 52px; justify-content: flex-end; }
+.po-rankico { width: 20px; height: 20px; object-fit: contain; flex: none; }
+.po-na { color: var(--text-dim); font-weight: 600; }
+.po-links { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.po-links a, .po-nolink { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; }
+.po-links img { width: 18px; height: 18px; object-fit: contain; }
+.po-nolink { opacity: .25; filter: grayscale(1); }
+.po-edit { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; padding: 0; background: none; border: 1px solid var(--border); color: var(--text-dim); cursor: pointer; }
+.po-edit:hover { color: var(--text); border-color: var(--text-dim); }
+.po-edit svg { width: 12px; height: 12px; }
+.po-edit:disabled { opacity: .4; cursor: default; }
+.po-players { border-top: 1px solid var(--border); padding: 4px 8px 6px; display: flex; flex-direction: column; }
+.po-p { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 0; color: var(--text); text-decoration: none; font-size: .84rem; }
+.po-p + .po-p { border-top: 1px dashed rgba(255,255,255,.07); }
+.po-p:hover .po-pn { color: var(--accent); }
+.po-pn { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.po-pn em { color: var(--text-dim); font-style: normal; font-size: .78rem; }
+.po-pr { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--text-dim); font-size: .8rem; }
+.po-at { font-size: .7rem; color: var(--text-dim); text-align: right; padding-top: 4px; }
+.po-list { display: flex; flex-direction: column; gap: 6px; max-width: 760px; }
+.po-li { display: grid; grid-template-columns: 30px 42px 1fr; align-items: start; gap: 8px; }
+.po-rank { font-weight: 800; color: var(--text-dim); text-align: right; padding-top: 9px; }
+.po-gid { font-size: .72rem; font-weight: 700; color: var(--text-dim); padding-top: 10px; }
+@media (max-width: 600px) { .po-grid { grid-template-columns: 1fr; } .po-li { grid-template-columns: 22px 34px 1fr; } }
