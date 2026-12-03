@@ -179,7 +179,6 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     if (hash === "#manage") return { view: "manage" };
     if (hash === "#calendar") return { view: "calendar" };
     if (hash === "#playoffs") return { view: "playoffs" };
-    if (hash === "#game") return { view: "game" };
     if (hash === "#impressum") return { view: "legal", kind: "impressum" };
     if (hash === "#datenschutz") return { view: "legal", kind: "datenschutz" };
     return { view: "main" };
@@ -2782,7 +2781,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       html += '<button type="button" class="toggle-chip' + (on ? " on" : "") + '" data-toggle-player="' + p.id + '">' + (laneById(p.lane) ? '<img class="role-icon" src="' + laneById(p.lane).icon + '" alt="">' : '') + escapeHtml(p.name || "—") + '</button>';
     });
     html += '</div>';
-    if (RIOT.on) html += '<div class="riot-all"><button type="button" class="btn small rc-btn" data-riot-complete="all"' + (RIOT.seasonBusy ? ' disabled' : '') + ' title="' + escapeHtml(L("Lädt neue Spiele und macht automatisch weiter, bis alles vollständig ist", "Loads new games and keeps going until everything is complete")) + '">' + L("Riot-Daten aller Spieler aktualisieren", "Update Riot data of all players") + '</button>' + (isAdmin() ? '<button type="button" class="btn small rc-btn" data-clear-team' + (RIOT.seasonBusy ? ' disabled' : '') + ' title="' + escapeHtml(L("Alle gespeicherten Riot- und Prime-League-Daten des eigenen Teams löschen", "Delete all stored Riot and Prime League data of your own team")) + '">' + L("Teamdaten leeren", "Clear team data") + '</button>' : '') + '</div>';
+    if (RIOT.on) html += '<div class="riot-all"><button type="button" class="btn small rc-btn" data-pl-season="all"' + (RIOT.seasonBusy ? ' disabled' : '') + '>' + L("Prime-League-Daten aller Spieler aktualisieren", "Update Prime League data of all players") + '</button><button type="button" class="btn small rc-btn" data-riot-complete="all"' + (RIOT.seasonBusy ? ' disabled' : '') + ' title="' + escapeHtml(L("Lädt neue Spiele und macht automatisch weiter, bis alles vollständig ist", "Loads new games and keeps going until everything is complete")) + '">' + L("Riot-Daten aller Spieler aktualisieren", "Update Riot data of all players") + '</button>' + (isAdmin() ? '<button type="button" class="btn small rc-btn" data-clear-team' + (RIOT.seasonBusy ? ' disabled' : '') + ' title="' + escapeHtml(L("Alle gespeicherten Riot- und Prime-League-Daten des eigenen Teams löschen", "Delete all stored Riot and Prime League data of your own team")) + '">' + L("Teamdaten leeren", "Clear team data") + '</button>' : '') + '</div>';
     html += '<div class="champions-grid" id="championsGrid"><span class="champ-loading">Lädt…</span></div>';
 
     container.innerHTML = html;
@@ -3555,6 +3554,63 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       closeModal(); RIOT.fx = "card"; render(); fadeIn([].slice.call(document.querySelectorAll(".rc-pl")), 8);
     });
   }
+  async function plSeason(pids, full){
+    if (RIOT.seasonBusy) return;
+    RIOT.statusKeys = pids.slice();
+    await loadChampions();
+    const list = [];
+    const season = plSeasonId();
+    // Aktualisieren = nur die laufende Saison laden, "Gesamt" wird daraus fortgeschrieben; "Neu laden" (full) oder fehlende Gesamtdaten / neue Saison = alles laden
+    pids.forEach(id => { const t = tgtGet(id), u = t && parsePlUserId(t.pl); if (u){ const old = t.obj.plst; list.push({ id: id, userId: u, all: !!(full || !old || !old.all || old.season !== season) }); } });
+    if (!list.length){ const m = L("Kein Prime-League-Profil eingetragen.", "No Prime League profile set."); riotSetStatus(m); return [m]; }
+    if (!season){ const m = L("Aus dem Prime-League-Teamlink konnte keine Saison-ID gelesen werden.", "Could not read a season ID from the Prime League team link."); riotSetStatus(m); return [m]; }
+    RIOT.seasonBusy = true; riotSetStatus(L("Starte Prime League …", "Starting Prime League …")); render();
+    const msgs = [], byKey = {}, byName = {};
+    CHAMPIONS.forEach(c => { if (c.key) byKey[c.key] = c.id; byName[champNorm(c.name)] = c.id; });
+    try {
+      const resp = await fetch("/pl/stats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ players: list, season: season }) });
+      const ct = resp.headers.get("content-type") || "";
+      if (ct.indexOf("ndjson") < 0){ const j = await resp.json().catch(() => ({})); msgs.push(j.error || L("Unerwartete Antwort", "Unexpected response")); }
+      else {
+        const reader = resp.body.getReader(), dec = new TextDecoder(); let buf = "";
+        const handle = o => {
+          const nm = tgtName(o.id);
+          if (o.t === "p") riotSetStatus(nm + ": Prime League " + o.step + " …");
+          else if (o.t === "r"){
+            if (o.error){ msgs.push(nm + ": " + o.error); return; }
+            tgtMutate(o.id, q => {
+              const conv = list => { const champs = {}; (list || []).forEach(h => {
+                const k = byKey[String(h.championId)] || byName[champNorm(h.name)]; if (!k || !h.games) return;
+                champs[k] = { g: h.games, w: h.wins || 0, l: h.losses || 0, k: h.kda == null ? 0 : h.kda };
+              }); return champs; };
+              const ns = conv(o.heroes), old = q.plst || {};
+              let all;
+              if (o.heroesAll) all = conv(o.heroesAll);
+              else {   // Gesamt fortschreiben: alte Saison abziehen, neue addieren (KDA nach Spielen gewichtet)
+                all = {}; const oa = old.all || {}, os = old.champs || {};
+                Object.keys(Object.assign({}, oa, ns)).forEach(k => {
+                  const a = oa[k] || { g: 0, w: 0, l: 0, k: 0 }, b = os[k] || { g: 0, w: 0, l: 0, k: 0 }, c = ns[k] || { g: 0, w: 0, l: 0, k: 0 };
+                  const g = a.g - b.g + c.g; if (g <= 0) return;
+                  all[k] = { g: g, w: a.w - b.w + c.w, l: a.l - b.l + c.l, k: (a.k * a.g - b.k * b.g + c.k * c.g) / g };
+                });
+              }
+              q.plst = { at: isoToday(), season: season, champs: ns, all: all };
+            });
+          }
+        };
+        for (;;){
+          const { value, done } = await reader.read(); if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i; while ((i = buf.indexOf("\n")) >= 0){ const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.trim()) handle(JSON.parse(line)); }
+        }
+      }
+      RIOT.seasonBusy = false;
+      riotSetStatus(msgs.join(" · "));
+      RIOT.fx = "card";
+    } catch (e){ RIOT.seasonBusy = false; riotSetStatus(L("Abruf unterbrochen. Bereits gespeicherte Daten bleiben erhalten.", "Load interrupted. Data already saved is kept.")); }
+    render(); fadeIn([].slice.call(document.querySelectorAll(".rc-pl")), 8);
+    return msgs;
+  }
   const PASTE_ICON = _ico('<rect x="6" y="5" width="12" height="16"/><path d="M9 5V3h6v2M9 11h6M9 15h6"/>', 2.2);
   const REF_ICON = _ico('<path d="M20 11a8 8 0 1 0-2 6"/><path d="M20 4v7h-7"/>', 2.5);
   const refBtn = (attr, pid, title) => '<button type="button" class="rc-ref" ' + attr + '="' + pid + '"' + (RIOT.seasonBusy ? " disabled" : "") + ' title="' + escapeHtml(title) + '">' + REF_ICON + '</button>';
@@ -3623,10 +3679,11 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   document.addEventListener("keydown", ev => { if (ev.key === "Escape") rcModalClose(); });
   function plStatsHtml(p, compact, key){
     key = key || p.id;
-    const plRef = !compact ? '<button type="button" class="rc-ref rc-paste" data-pl-paste="' + escapeHtml(key) + '" title="' + escapeHtml(L("Prime-League-Daten aus dem Profil einfügen", "Paste Prime League data from the profile")) + '">' + PASTE_ICON + '</button>' : "";
+    const plRef = compact ? "" : '<button type="button" class="rc-ref rc-paste" data-pl-paste="' + escapeHtml(key) + '" title="' + escapeHtml(L("Prime-League-Daten aus dem Profil einfügen", "Paste Prime League data from the profile")) + '">' + PASTE_ICON + '</button>';
     const S = p.plst;
     const plP = parsePrimeLeague(isEK(key) ? p.pl : p.plUser), plIcon = plP ? '<a href="' + escapeHtml(plP.url) + '" target="_blank" rel="noopener noreferrer" title="' + escapeHtml(L("Prime-League-Profil öffnen: ", "Open Prime League profile: ") + plP.name) + '"><img src="' + ICON_PRIMELEAGUE + '" alt="PL"></a>' : '<img src="' + ICON_PRIMELEAGUE + '" alt="PL">';
-    if (!S || !S.champs) return plP ? '<div class="rc-pl"><div class="rc-pl-head' + '">' + plIcon + '<b>Prime League</b><span class="rc-plctl">' + plRef + '</span></div>' + '<span class="rc-plhint">' + L("Noch keine Daten, über das Einfügen-Symbol eintragen.", "No data yet, add it with the paste icon.") + '</span>'  + '</div>' : "";
+    const plUpd0 = (!compact && RIOT.on && parsePlUserId(isEK(key) ? p.pl : p.plUser)) ? refBtn("data-pl-season", key, L("Prime League laden", "Load Prime League")) : "";
+    if (!S || !S.champs) return '<div class="rc-pl"><div class="rc-pl-head' + '">' + plIcon + '<b>Prime League</b><span class="rc-plctl">' + plUpd0 + plRef + '</span></div>' + '<span class="rc-plhint">' + L("Noch keine Daten, über das Einfügen-Symbol eintragen.", "No data yet, add it with the paste icon.") + '</span>'  + '</div>';
     const mode = plModeOf(key), data = mode === "all" ? (S.all || {}) : S.champs;
     const rfp = roleFilterOf(key);
     const rows = Object.keys(data).filter(k => CHAMPIONS.some(c => c.id === k) && (!rfp || champOnRole(k, rfp))).sort((x, y) => data[y].g - data[x].g).slice(0, compact ? 5 : 15).map(k => {
@@ -3634,7 +3691,9 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       return '<div class="rc-row"><img src="' + championIconUrl(k) + '" alt="" title="' + escapeHtml(champName(k)) + '" loading="lazy"><span class="rc-kda' + (c.k >= 3 ? " good" : "") + '">' + (c.k ? c.k.toFixed(2) + ':1 KDA' : '–') + '</span><span class="rc-g">' + c.g + '</span><span class="rc-wr ' + (wr >= 60 ? "wl-up" : "") + '">' + wr + '%</span></div>';
     }).join("");
     const seg = plSegHtml(key);
-    const ctl = '<span class="rc-plctl">' + seg + plRef + '</span>';
+    const plUpd = (!compact && RIOT.on && parsePlUserId(isEK(key) ? p.pl : p.plUser)) ? refBtn("data-pl-season", key, L("Prime League aktualisieren (laufende Saison, Gesamt wird fortgeschrieben)", "Update Prime League (current season, all-time is carried forward)")) : "";
+    const plFull = (plUpd && isAdmin()) ? '<button type="button" class="rc-reset" data-pl-full="' + escapeHtml(key) + '"' + (RIOT.seasonBusy ? " disabled" : "") + ' title="' + escapeHtml(L("Saison und Gesamt komplett neu von Prime League laden", "Reload season and all-time completely from Prime League")) + '">' + L("Neu laden", "Reload") + '</button>' : "";
+    const ctl = '<span class="rc-plctl">' + seg + plFull + plUpd + plRef + '</span>';
     if (!rows) return '<div class="rc-pl"><div class="rc-pl-head' + '">' + plIcon + '<b>Prime League</b>' + ctl + '</div><span class="rc-plhint">' + (mode === "all" ? L("Gesamtdaten fehlen: über das Einfügen-Symbol eintragen.", "All-time data missing: add it with the paste icon.") : L("Keine Spiele in dieser Saison.", "No games this season.")) + '</span></div>';
     return '<div class="rc-pl"><div class="rc-pl-head' + '">' + plIcon + '<b>Prime League</b>' + ctl + '</div>' +
       '<div class="rc-table clickable" data-rc-open="pl:' + key + '" title="' + escapeHtml(L("Klicken für die ganze Liste", "Click for the full list")) + '">' + rows + '</div></div>';
@@ -3731,7 +3790,17 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       if (!confirm(L("Alles dieses Gegners (Riot und Prime League) wird gelöscht und komplett neu geladen. Fortfahren?", "Everything of this enemy (Riot and Prime League) will be cleared and fully reloaded. Continue?"))) return;
       tgtMutate(k, q => { const R = q.riot; if (R) ["ch", "ro", "n", "last", "first", "ids", "rec", "fch", "fro", "fn", "flast", "fids", "rb", "frb"].forEach(f => { delete R[f]; }); });
     }
+    if (parsePrimeLeague(o.pl || "")) await plSeason([k], full);
     if (parseOpgg(o.opgg || "")) await riotComplete([k]);
+  });
+  document.addEventListener("click", ev => {
+    const b = ev.target.closest && ev.target.closest("[data-pl-season]"); if (!b) return;
+    const v = b.dataset.plSeason;
+    plSeason(v === "all" ? activePlayers().map(p => p.id) : [v]);
+  });
+  document.addEventListener("click", ev => {
+    const b = ev.target.closest && ev.target.closest("[data-pl-full]"); if (!b || RIOT.seasonBusy) return;
+    plSeason([b.dataset.plFull], true);
   });
   document.addEventListener("click", ev => {
     const b = ev.target.closest && ev.target.closest("[data-pl-paste]"); if (!b) return;
@@ -4507,8 +4576,9 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       const k = escapeHtml(tkey(mdId, l_.id)), dis = RIOT.seasonBusy ? " disabled" : "";
       const bt = (attr, label, tip) => '<button class="btn small scout-act" type="button" ' + attr + '="' + k + '"' + dis + ' title="' + escapeHtml(tip) + '">' + label + '</button>';
       return '<div class="scout-actions">' +
-        (RIOT.on && og ? '<button class="btn small scout-act" type="button" data-scout-upd="' + k + '"' + dis + ' title="' + escapeHtml(L("Neue Riot-Spiele laden", "Load new Riot games")) + '">' + L("Aktualisieren", "Update") + '</button>' +
-        '<button class="btn small scout-act" type="button" data-scout-full="' + k + '"' + dis + ' title="' + escapeHtml(L("Riot-Daten komplett neu laden", "Reload Riot data completely")) + '">' + L("Neu laden", "Reload") + '</button>' : '') +
+        (RIOT.on && (og || pl) ? '<button class="btn small scout-act" type="button" data-scout-upd="' + k + '"' + dis + ' title="' + escapeHtml(L("Neue Spiele laden (Riot und Prime League)", "Load new games (Riot and Prime League)")) + '">' + L("Aktualisieren", "Update") + '</button>' +
+        '<button class="btn small scout-act" type="button" data-scout-full="' + k + '"' + dis + ' title="' + escapeHtml(L("Alles komplett neu laden (Riot und Prime League)", "Reload everything (Riot and Prime League)")) + '">' + L("Neu laden", "Reload") + '</button>' : '') +
+        (RIOT.on && pl ? '<button class="btn small scout-act" type="button" data-pl-season="' + k + '"' + dis + ' title="' + escapeHtml(L("Nur die Prime-League-Daten neu laden", "Reload only the Prime League data")) + '">' + L("PL aktualisieren", "Update PL") + '</button>' : '') +
         '<button class="btn small scout-act" type="button" data-pl-paste="' + k + '" title="' + escapeHtml(L("Prime-League-Daten aus dem Profil einfügen", "Paste Prime League data from the profile")) + '">' + L("PL einfügen", "Paste PL") + '</button>' +
       '</div>';
     };
@@ -5201,7 +5271,14 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       }
       case "riot-load": {
         const ks = LANES.map(l => tkey(mdId, l.id)), has = k => { const t = tgtGet(k); return t && parseOpgg(t.obj.opgg); };
-        riotSeason(ks.filter(has));
+        const withPl = ks.filter(k => { const t = tgtGet(k); return t && parsePlUserId(t.pl); });
+        (async () => {
+          let pm = [];
+          if (withPl.length) pm = (await plSeason(withPl)) || [];
+          else pm = [L("Kein Prime-League-Profil bei den Gegnern eingetragen, übersprungen.", "No Prime League profile set for the enemies, skipped.")];
+          await riotSeason(ks.filter(has));
+          if (pm.length) riotSetStatus((RIOT.seasonStatus ? RIOT.seasonStatus + " · " : "") + "Prime League: " + pm.join("; "));
+        })();
         break;
       }
       case "enemy-suggest": draftSuggest(mdId, [el.dataset.role]); break;
@@ -5304,246 +5381,337 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   }
 
 
-  // ---------- Spielanalyse (Test): ein einzelnes Spiel (auch Custom/Scrim) über die Match-ID, nur mit lokalem Helper ----------
-  const GT = { id: "", tl: true, busy: false, err: "", data: null, tab: "" };
-  const SUMMS = { 1: "Cleanse", 3: "Exhaust", 4: "Flash", 6: "Ghost", 7: "Heal", 11: "Smite", 12: "Teleport", 13: "Clarity", 14: "Ignite", 21: "Barrier", 32: "Mark" };
-  const gtNice = k => k.replace(/([A-Z])/g, " $1").replace(/^./, c => c.toUpperCase());
-  const gtNum = n => (typeof n === "number" ? (Number.isInteger(n) ? n.toLocaleString("de-DE") : n.toLocaleString("de-DE", { maximumFractionDigits: 2 })) : escapeHtml(String(n)));
-  const gtTime = ms => { const s = Math.round(ms / 1000); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
-  function renderGameTest(el){
-    if (!el.dataset.built){
-      el.dataset.built = "1";
-      el.innerHTML = '<div class="nav-links"><a href="#" class="back-link">' + ICO.left + ' Hauptseite</a></div><h2 class="section-heading">Spielanalyse (Test)</h2>' +
-        '<div class="gt-form manage-card"><p class="manage-hint">Match-ID eines Spiels eintragen (z. B. <b>EUW1_7123456789</b>, oder nur die Zahl, dann wird EUW1_ davor gesetzt). Funktioniert mit dem lokalen Riot-Helper, auch für Custom Games und Scrims.</p>' +
-        '<div class="gt-row"><input type="text" id="gtId" placeholder="EUW1_7123456789" autocomplete="off"><label class="gt-chk"><input type="checkbox" id="gtTl" checked> Timeline laden</label><button type="button" class="btn" id="gtGo">Spiel abfragen</button></div><div class="gt-msg" id="gtMsg"></div></div>' +
-        '<div class="gt-form manage-card"><p class="manage-hint">Letzte Spiele eines Spielers über alle Warteschlangen prüfen (z. B. ob ein Custom Game dabei ist). Name#TAG:</p><div class="gt-row"><input type="text" id="gtPl" placeholder="Name#TAG" autocomplete="off"><select id="gtN"><option>20</option><option>50</option><option>100</option></select><button type="button" class="btn" id="gtRecent">Spiele prüfen</button></div><div class="gt-msg" id="gtRMsg"></div><div id="gtRList"></div></div><div id="gtOut"></div>';
-      const go = () => gtLoad();
-      el.querySelector("#gtGo").addEventListener("click", go);
-      el.querySelector("#gtRecent").addEventListener("click", gtRecent);
-      el.querySelector("#gtPl").addEventListener("keydown", e => { if (e.key === "Enter") gtRecent(); });
-      el.addEventListener("click", e => { const u = e.target.closest("[data-gt-use]"); if (u){ el.querySelector("#gtId").value = u.dataset.gtUse; gtLoad(); window.scrollTo(0, 0); } });
-      el.querySelector("#gtId").addEventListener("keydown", e => { if (e.key === "Enter") go(); });
-      el.addEventListener("click", e => { const t = e.target.closest("[data-gt-tab]"); if (t){ GT.tab = t.dataset.gtTab; gtShow(); } const p = e.target.closest("[data-gt-open]"); if (p){ const d = el.querySelector('[data-gt-det="' + p.dataset.gtOpen + '"]'); if (d) d.hidden = !d.hidden; } });
-    }
-    gtShow();
-  }
-  async function gtRecent(){
-    const v = (document.getElementById("gtPl").value || "").trim(), mm = v.match(/^(.+)#([^#]{2,10})$/), msg = document.getElementById("gtRMsg"), list = document.getElementById("gtRList"), btn = document.getElementById("gtRecent");
-    if (!mm){ msg.textContent = "Bitte als Name#TAG eingeben."; return; }
-    btn.disabled = true; msg.textContent = "Lade … (pro Spiel eine Abfrage, das dauert etwas)"; list.innerHTML = "";
-    try {
-      const r = await fetch("/riot/recent?region=euw&name=" + encodeURIComponent(mm[1]) + "&tag=" + encodeURIComponent(mm[2]) + "&count=" + document.getElementById("gtN").value);
-      const j = await r.json();
-      if (j.error){ msg.textContent = j.error; }
-      else {
-        const isCust = g => g.queueId === 0 || g.queueId === 3100;
-        const custom = j.games.filter(isCust).length;
-        msg.textContent = j.games.length + " Spiele geprüft, davon " + custom + " Custom Game" + (custom === 1 ? "" : "s") + ".";
-        list.innerHTML = '<div class="gt-scroll"><table class="gt-table"><thead><tr><th>Datum</th><th>Art</th><th>Modus</th><th>Champion</th><th>Ergebnis</th><th>K / D / A</th><th>Dauer</th><th>Match-ID</th></tr></thead><tbody>' + j.games.map(g => g.error ? '<tr><td colspan="8">' + escapeHtml(g.id + ": " + g.error) + '</td></tr>' :
-          '<tr' + (isCust(g) ? ' class="gt-custom"' : '') + '><td>' + new Date(g.start).toLocaleString("de-DE") + '</td><td>' + (isCust(g) ? "Custom Game (" + g.queueId + ")" : "Queue " + g.queueId) + '</td><td>' + escapeHtml(g.gameMode || "") + '</td><td>' + escapeHtml(g.champ || "") + '</td><td>' + (g.win ? "Sieg" : "Niederlage") + '</td><td>' + g.k + ' / ' + g.d + ' / ' + g.a + '</td><td>' + gtTime(g.duration * 1000) + '</td><td><button type="button" class="btn small ghost" data-gt-use="' + escapeHtml(g.id) + '">' + escapeHtml(g.id) + '</button></td></tr>').join("") + '</tbody></table></div>';
-      }
-    } catch (e){ msg.textContent = "Riot-Helfer nicht erreichbar."; }
-    btn.disabled = false;
-  }
-  async function gtLoad(){
-    if (GT.busy) return;
-    const inp = document.getElementById("gtId"), tl = document.getElementById("gtTl");
-    let v = (inp.value || "").trim(); if (/^\d+$/.test(v)) v = "EUW1_" + v;
-    GT.id = v; GT.tl = !!tl.checked; GT.busy = true; GT.err = ""; GT.data = null; gtShow();
-    try {
-      const r = await fetch("/riot/match?id=" + encodeURIComponent(v) + (GT.tl ? "&timeline=1" : ""));
-      const j = await r.json();
-      if (j.error) GT.err = j.error; else { GT.data = j; GT.tab = "players"; }
-    } catch (e){ GT.err = "Riot-Helfer nicht erreichbar."; }
-    GT.busy = false; gtShow();
-  }
-  function gtShow(){
-    const msg = document.getElementById("gtMsg"), out = document.getElementById("gtOut"); if (!msg || !out) return;
-    msg.textContent = GT.busy ? "Lade …" : GT.err; msg.classList.toggle("err", !!GT.err);
-    document.getElementById("gtGo").disabled = GT.busy;
-    out.innerHTML = GT.data ? gtResultHtml(GT.data) : "";
-  }
-  function gtResultHtml(d){
-    const m = d.match, info = m.info || {}, P = info.participants || [];
-    const byKey = {}; CHAMPIONS.forEach(c => { if (c.key) byKey[c.key] = c.name; });
-    const dur = info.gameDuration || 0, mins = Math.max(dur / 60, 1);
-    const win = (info.teams || []).find(t => t.win);
-    const queue = (info.queueId === 0 || info.queueId === 3100) ? "Custom Game (" + info.queueId + ")" : "Queue " + info.queueId;
-    let h = '<div class="manage-card gt-head"><b>' + escapeHtml(d.id) + '</b> · ' + escapeHtml(queue) + ' · ' + escapeHtml(info.gameMode || "") + ' · Patch ' + escapeHtml(String(info.gameVersion || "").split(".").slice(0, 2).join(".")) +
-      ' · ' + new Date(info.gameStartTimestamp || info.gameCreation || 0).toLocaleString("de-DE") + ' · Dauer ' + gtTime(dur * 1000) + (win ? ' · Sieger: ' + (win.teamId === 100 ? "Blau" : "Rot") : "") + '</div>';
-    const tabs = [["players", "Spieler"], ["teams", "Teams und Objectives"], ["timeline", "Timeline"], ["raw", "Rohdaten"]];
-    h += '<div class="gt-tabs">' + tabs.map(t => '<button type="button" class="gt-tab' + (GT.tab === t[0] ? " on" : "") + '" data-gt-tab="' + t[0] + '">' + t[1] + '</button>').join("") + '</div>';
-    const nm = p => escapeHtml(p.riotIdGameName ? p.riotIdGameName + (p.riotIdTagline ? "#" + p.riotIdTagline : "") : (p.summonerName || "?"));
-    const cn = p => (CHAMPIONS.some(c => c.id === p.championName) ? champName(p.championName) : p.championName);
-    if (GT.tab === "players"){
-      [100, 200].forEach(tid => {
-        const tp = P.filter(p => p.teamId === tid), tdmg = tp.reduce((a, p) => a + (p.totalDamageDealtToChampions || 0), 0) || 1;
-        h += '<div class="manage-card gt-team ' + (tid === 100 ? "blue" : "red") + '"><h3>' + (tid === 100 ? "Blaues Team" : "Rotes Team") + ((info.teams || []).find(t => t.teamId === tid && t.win) ? " · Sieg" : "") + '</h3><div class="gt-scroll"><table class="gt-table"><thead><tr><th>Champion</th><th>Spieler</th><th>Rolle</th><th>Lvl</th><th>K / D / A</th><th>KDA</th><th>CS</th><th>CS/min</th><th>Gold</th><th>Schaden</th><th>Schaden %</th><th>Erlitten</th><th>Heilung</th><th>Vision</th><th>Wards</th><th>Kontroll</th><th>CC</th><th>Türme</th><th>Multi</th><th>Items</th><th>Spells</th><th></th></tr></thead><tbody>';
-        tp.forEach(p => {
-          const cs = (p.totalMinionsKilled || 0) + (p.neutralMinionsKilled || 0), kda = p.deaths ? ((p.kills + p.assists) / p.deaths).toFixed(2) : "Perfekt";
-          const items = [0, 1, 2, 3, 4, 5, 6].map(i => p["item" + i] ? '<img class="gt-item" src="https://ddragon.leagueoflegends.com/cdn/' + DDRAGON_VERSION + '/img/item/' + p["item" + i] + '.png" alt="" onerror="this.style.visibility=\'hidden\'">' : '<span class="gt-item empty"></span>').join("");
-          const multi = [p.doubleKills ? "D" + p.doubleKills : "", p.tripleKills ? "T" + p.tripleKills : "", p.quadraKills ? "Q" + p.quadraKills : "", p.pentaKills ? "P" + p.pentaKills : ""].filter(Boolean).join(" ");
-          h += '<tr><td><span class="gt-champ"><img src="' + championIconUrl(p.championName) + '" alt="" onerror="this.style.visibility=\'hidden\'">' + escapeHtml(cn(p)) + '</span></td><td>' + nm(p) + '</td><td>' + escapeHtml(p.teamPosition || p.individualPosition || "–") + '</td><td>' + p.champLevel + '</td>' +
-            '<td>' + p.kills + ' / ' + p.deaths + ' / ' + p.assists + '</td><td>' + kda + '</td><td>' + cs + '</td><td>' + (cs / mins).toFixed(1) + '</td><td>' + gtNum(p.goldEarned) + '</td><td>' + gtNum(p.totalDamageDealtToChampions) + '</td><td>' + Math.round(100 * (p.totalDamageDealtToChampions || 0) / tdmg) + '%</td><td>' + gtNum(p.totalDamageTaken) + '</td><td>' + gtNum(p.totalHeal) + '</td>' +
-            '<td>' + (p.visionScore || 0) + '</td><td>' + (p.wardsPlaced || 0) + ' / ' + (p.wardsKilled || 0) + '</td><td>' + (p.visionWardsBoughtInGame || 0) + '</td><td>' + Math.round(p.timeCCingOthers || 0) + ' s</td><td>' + (p.turretTakedowns || 0) + '</td><td>' + multi + '</td><td class="gt-items">' + items + '</td><td>' + escapeHtml((SUMMS[p.summoner1Id] || p.summoner1Id) + " / " + (SUMMS[p.summoner2Id] || p.summoner2Id)) + '</td>' +
-            '<td><button type="button" class="btn small ghost" data-gt-open="' + p.participantId + '">Alle Werte</button></td></tr>';
-          const keys = Object.keys(p).filter(k => typeof p[k] !== "object").sort();
-          const ch = p.challenges ? Object.keys(p.challenges).sort() : [];
-          h += '<tr class="gt-det" data-gt-det="' + p.participantId + '" hidden><td colspan="22"><div class="gt-kv">' + keys.map(k => '<span><i>' + escapeHtml(gtNice(k)) + '</i> ' + gtNum(p[k]) + '</span>').join("") + '</div>' +
-            (ch.length ? '<h4>Challenges</h4><div class="gt-kv">' + ch.map(k => '<span><i>' + escapeHtml(gtNice(k)) + '</i> ' + gtNum(p.challenges[k]) + '</span>').join("") + '</div>' : '') + '</td></tr>';
-        });
-        h += '</tbody></table></div></div>';
-      });
-    } else if (GT.tab === "teams"){
-      (info.teams || []).forEach(t => {
-        const o = t.objectives || {};
-        h += '<div class="manage-card gt-team ' + (t.teamId === 100 ? "blue" : "red") + '"><h3>' + (t.teamId === 100 ? "Blaues Team" : "Rotes Team") + (t.win ? " · Sieg" : " · Niederlage") + '</h3><div class="gt-kv">' +
-          Object.keys(o).map(k => '<span><i>' + escapeHtml(gtNice(k)) + '</i> ' + (o[k].kills != null ? o[k].kills : "") + (o[k].first ? " (First)" : "") + '</span>').join("") + '</div>' +
-          '<h4>Bans</h4><div class="gt-bans">' + (t.bans || []).map(b => { const n = byKey[String(b.championId)]; const id = n && (CHAMPIONS.find(c => c.name === n) || {}).id; return '<span class="gt-ban">' + (id ? '<img src="' + championIconUrl(id) + '" alt="">' : "") + escapeHtml(n || (b.championId > 0 ? "#" + b.championId : "–")) + '</span>'; }).join("") + '</div></div>';
-      });
-    } else if (GT.tab === "timeline"){
-      const T = d.timeline;
-      if (!T) h += '<div class="manage-card"><p class="manage-hint">' + escapeHtml(d.timelineError || "Timeline nicht geladen (Haken „Timeline laden“ setzen und erneut abfragen).") + '</p></div>';
-      else {
-        const team = {}; P.forEach(p => { team[p.participantId] = p.teamId; });
-        const diff = T.frames.map(f => { let a = 0, b = 0; Object.keys(f.p).forEach(k => { if (team[k] === 100) a += f.p[k][0]; else b += f.p[k][0]; }); return a - b; });
-        const mx = Math.max(1000, ...diff.map(Math.abs)), W = 640, H = 160;
-        const pts = diff.map((v, i) => (i * W / Math.max(diff.length - 1, 1)).toFixed(1) + "," + (H / 2 - v / mx * (H / 2 - 6)).toFixed(1)).join(" ");
-        h += '<div class="manage-card"><h3>Goldvorsprung (Blau minus Rot)</h3><svg class="gt-chart" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none"><line x1="0" y1="' + H / 2 + '" x2="' + W + '" y2="' + H / 2 + '" stroke="currentColor" stroke-opacity=".3"/><polyline fill="none" stroke="var(--accent)" stroke-width="2" points="' + pts + '"/></svg><div class="gt-hint">oben = Blau vorne, unten = Rot vorne, Höchstwert ±' + gtNum(mx) + ' Gold</div></div>';
-        h += '<div class="manage-card"><h3>Ereignisse</h3><div class="gt-ev">' + T.events.map(e => {
-          const who = id => { const p = P.find(x => x.participantId === id); return p ? escapeHtml(cn(p)) : "?"; };
-          let txt = "";
-          if (e.type === "CHAMPION_KILL") txt = who(e.killer) + ' tötet ' + who(e.victim) + ((e.assists || []).length ? ' (+' + e.assists.length + ')' : '');
-          else if (e.type === "ELITE_MONSTER_KILL") txt = (e.team === 100 ? "Blau" : "Rot") + ': ' + escapeHtml(gtNice(e.monster || "") + (e.sub ? " " + gtNice(e.sub) : ""));
-          else if (e.type === "BUILDING_KILL") txt = (e.team === 100 ? "Rot" : "Blau") + '-Gebäude zerstört: ' + escapeHtml(gtNice(e.building || "") + " " + gtNice(e.tower || "") + " " + gtNice(e.lane || ""));
-          else if (e.type === "TURRET_PLATE_DESTROYED") txt = "Turmplatte: " + escapeHtml(gtNice(e.lane || ""));
-          else txt = escapeHtml(gtNice(e.type));
-          return '<div class="gt-evrow ' + (e.type === "CHAMPION_KILL" ? "k" : "o") + '"><b>' + gtTime(e.t) + '</b> ' + txt + '</div>';
-        }).join("") + '</div></div>';
-        h += '<div class="manage-card"><h3>Gold, Level und CS pro Minute</h3><div class="gt-scroll"><table class="gt-table"><thead><tr><th>Min</th>' + P.map(p => '<th>' + escapeHtml(cn(p)) + '</th>').join("") + '</tr></thead><tbody>' +
-          T.frames.map((f, i) => i % 5 === 0 || i === T.frames.length - 1 ? '<tr><td>' + Math.round(f.t / 60000) + '</td>' + P.map(p => { const x = f.p[p.participantId]; return '<td>' + (x ? gtNum(x[0]) + ' g · L' + x[2] + ' · ' + x[3] + ' cs' : "") + '</td>'; }).join("") + '</tr>' : "").join("") + '</tbody></table></div></div>';
-      }
-    } else if (GT.tab === "raw"){
-      h += '<div class="manage-card"><pre class="gt-raw">' + escapeHtml(JSON.stringify(d.match, null, 1)) + '</pre></div>';
-    }
-    return h;
-  }
-
   let lastRenderKey = null;
   const scrollByRoute = {};
   let curScrollY = 0;
   window.addEventListener("scroll", () => { curScrollY = window.scrollY; }, { passive: true });
   let animateReschedId = null; // nur beim Ausklappen den Einblend-Effekt zeigen
   // ==================================================================
-  // PLAYOFFS: Übersicht über alle Teams, die uns in den Auf-/Abstiegs-Playoffs zugelost werden könnten
-  // (Absteiger aus Div 4 und Aufsteiger aus Div 5, jeweils nach Gruppen). Grunddaten sind fest hinterlegt,
-  // Änderungen (Name, OP.GG-Multisearch, DQ) liegen im Team-Stand unter state.playoffs.
+  // PLAYOFFS: Double-Elimination-Bracket (Upper + Lower Bracket, alles Bo3).
+  // Aufbau fest hinterlegt (PO_MATCHES). Teams, Ergebnisse, Korrekturen und gespeicherte Spiele
+  // liegen im Team-Stand unter state.playoffs = { teams: {key: {...}}, matches: {id: {...}} }.
+  // Gewinner rücken automatisch weiter, Verlierer aus dem Upper fallen ins Lower Bracket.
   // ==================================================================
-  const PO_SEED = "4.1:207624-corvus-gaming-pax,108242-neko-elite,202928-phoenix-trident\n4.2:191966-wannabe-cult-bloodthirsty-sheep,209010-papua-pupua-ascension\n4.3:153766-teambash,184333-mt1-impulse\n4.4:212586-ultra-instinct-crew-hydra,192610-esports-cologne-senioren\n4.5:154958-420-happy-dinosaurs,!124975-tau-intsport\n4.6:207913-es-gibt-weiden,!209165-newages-esports\n4.7:211284-the-green-berets,204316-heiwa-raczon\n4.8:173655-prismatic-nebula,109919-black-lion-unleashed\n4.9:208311-blue-balls,206091-demon-king-impulse\n4.10:201246-project-zenith,207881-senru,200762-ssp-overdrive\n4.11:207091-senru-minions,!169294-frostfire-esports\n4.12:!211989-1984-boesch-720-mediterranee,!212378-marbachair\n5.1:208721-navera-main,206924-frost-trident\n5.2:191618-slash-pause,149542-420-peen-squad\n5.3:212127-aim-high,115345-gurkis\n5.4:144408-oh-my-gawd,208077-arcticblaze-veira\n5.5:212473-ultra-instinct-crew-phoenix,212417-elektrolyse-amp-soehne\n5.6:206838-purple-emperor-lizards-unleashed,207642-wannabe-cult-kaleidos\n5.7:118672-playing-gulls,211739-late-night-limitless\n5.8:184377-kreisliga-esports,212823-uncs-still-got-it\n5.9:207807-shinzui-fubuki,211813-wait-were-goated\n5.10:118189-boosted-muchachos,196854-emrys-esports\n5.11:212436-team-radical-elite,135200-lunar-eclipse-azure\n5.12:212182-demon-king-alpha,102106-lemmings\n5.13:212368-abyssal-lakers,213001-int-it-to-win-it\n5.14:207390-late-night-prodigies,211892-austrian-supremacy\n5.15:206828-sf-glorp,212237-reveal-multigaming-talents\n5.16:211917-granddaddy-purple,211897-feral-rift-racoons\n5.17:197678-prismatic-aurora,204091-rot-weiss-erfurt-shift\n5.18:200666-alemannia-aachen-darmstadtium,210823-reveal-multigaming-rising\n5.19:212525-ghost-impact-gaming-peacocks,186621-jausi-krieger\n5.20:206167-edag-engineering,211603-midlife-macro-masters-t2\n5.21:90392-bs-esports,129154-1-berliner-esport-club-e-v-team-red\n5.22:207892-dg-andalf,211796-bielefeld-esports-alliance-zenkai\n5.23:136468-reisegruppe-sonnenblume,212746-ark-lotus\n5.24:212002-e-sport-cybernetics,185869-teampermamad\n5.25:211534-heisl,213060-fuse\n5.26:207571-omni-falcons,207603-usi-avalanches\n5.27:212720-area-of-effect,183341-randomly-inting-people\n5.28:212938-monarchy,211256-hamburger-haertefaelle\n5.29:202122-ark-ark-rnb,207361-bootz-dark\n5.30:177843-wo-ist-der-grinder,212129-ghost-impact-gaming-academy\n5.31:194398-akasara-claws,212311-nidalees-zeachnkas";
-  const PO_PL_BASE = "https://www.primeleague.gg/de/leagues/prm/3227-fall-split-202627/teams/";
-  // Teamname aus dem Link-Teil raten ("207624-corvus-gaming-pax" -> "Corvus Gaming Pax"); in der App änderbar
-  const poNameFromSlug = slug => slug.replace(/^\d+-/, "").split("-").map(w => /^\d+$/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
-  function poGroups(){
-    return PO_SEED.split("\n").map(line => {
-      const [id, list] = line.split(":"), div = +id.split(".")[0];
-      return { id: id, div: div, teams: list.split(",").map(x => { const dq = x.charAt(0) === "!", slug = dq ? x.slice(1) : x; return { id: slug.split("-")[0], slug: slug, dq0: dq }; }) };
+  const PO_PL = "https://www.primeleague.gg/de/leagues/prm/3227-fall-split-202627/teams/";
+  // Startteams (Upper Runde 1 und Freilos), Kürzel wie im Bracket; Name, Links und Multisearch in der App änderbar
+  const PO_TEAMS0 = {
+    hydra: { tag: "UIC Hydra", name: "Ultra Instinct Crew Hydra", pl: PO_PL + "212586-ultra-instinct-crew-hydra" },
+    mn: { tag: "MN", name: "MN" }, edag: { tag: "EDAG", name: "EDAG Engineering", pl: PO_PL + "206167-edag-engineering" },
+    xlb: { tag: "XLB", name: "XLB" }, es: { tag: "E&S", name: "Elektrolyse & Söhne", pl: PO_PL + "212417-elektrolyse-amp-soehne" },
+    ff: { tag: "FF", name: "FF" }, unc: { tag: "UNC", name: "Uncs Still Got It", pl: PO_PL + "212823-uncs-still-got-it" },
+    thorne: { tag: "THORNE", name: "THORNE" }, frr: { tag: "FRR", name: "Feral Rift Racoons", pl: PO_PL + "211897-feral-rift-racoons" },
+    aby: { tag: "ABY", name: "Abyssal Lakers", pl: PO_PL + "212368-abyssal-lakers" }, int: { tag: "INT", name: "Int It To Win It", pl: PO_PL + "213001-int-it-to-win-it" },
+    ori: { tag: "ORI", name: "ORI" }, mmm: { tag: "MMM", name: "Midlife Macro Masters", pl: PO_PL + "211603-midlife-macro-masters-t2" },
+    snz: { tag: "SNZ", name: "SNZ" }, aut: { tag: "AUT", name: "Austrian Supremacy", pl: PO_PL + "211892-austrian-supremacy" }
+  };
+  const PO_OWN = "unc";
+  // Quellen: { t: Team } Startteam, { w: Match } Gewinner, { l: Match } Verlierer, null = Freilos
+  const T = k => ({ t: k }), W = m => ({ w: m }), Ls = m => ({ l: m });
+  const PO_MATCHES = [
+    // Upper Bracket
+    { id: "u1a", br: "U", col: 0, date: "2026-12-05", time: "14:00", a: T("mn"), b: T("edag") },
+    { id: "u1b", br: "U", col: 0, date: "2026-12-05", time: "14:00", a: T("xlb"), b: T("es") },
+    { id: "u1c", br: "U", col: 0, date: "2026-12-05", time: "14:00", a: T("ff"), b: T("unc") },
+    { id: "u1d", br: "U", col: 0, date: "2026-12-05", time: "14:00", a: T("thorne"), b: T("frr") },
+    { id: "u1e", br: "U", col: 0, date: "2026-12-05", time: "14:00", a: T("aby"), b: T("int") },
+    { id: "u1f", br: "U", col: 0, date: "2026-12-05", time: "14:00", a: T("ori"), b: T("mmm") },
+    { id: "u1g", br: "U", col: 0, date: "2026-12-05", time: "14:00", a: T("snz"), b: T("aut") },
+    { id: "u2a", br: "U", col: 1, date: "2026-12-05", time: "18:00", a: T("hydra"), b: W("u1a") },
+    { id: "u2b", br: "U", col: 1, date: "2026-12-05", time: "18:00", a: W("u1b"), b: W("u1c") },
+    { id: "u2c", br: "U", col: 1, date: "2026-12-05", time: "18:00", a: W("u1d"), b: W("u1e") },
+    { id: "u2d", br: "U", col: 1, date: "2026-12-05", time: "18:00", a: W("u1f"), b: W("u1g") },
+    { id: "u3a", br: "U", col: 2, date: "2026-12-06", time: "14:00", a: W("u2a"), b: W("u2b") },
+    { id: "u3b", br: "U", col: 2, date: "2026-12-06", time: "14:00", a: W("u2c"), b: W("u2d") },
+    { id: "uf", br: "U", col: 3, date: "2026-12-12", time: "14:00", a: W("u3a"), b: W("u3b") },
+    // Lower Bracket (Freilos in l1a, weil Hydra im Upper ein Freilos hatte)
+    { id: "l1a", br: "L", col: 0, date: "2026-12-05", time: "18:00", a: null, b: Ls("u1a") },
+    { id: "l1b", br: "L", col: 0, date: "2026-12-05", time: "18:00", a: Ls("u1b"), b: Ls("u1c") },
+    { id: "l1c", br: "L", col: 0, date: "2026-12-05", time: "18:00", a: Ls("u1d"), b: Ls("u1e") },
+    { id: "l1d", br: "L", col: 0, date: "2026-12-05", time: "18:00", a: Ls("u1f"), b: Ls("u1g") },
+    { id: "l2a", br: "L", col: 1, date: "2026-12-06", time: "14:00", a: W("l1a"), b: Ls("u2d") },
+    { id: "l2b", br: "L", col: 1, date: "2026-12-06", time: "14:00", a: W("l1b"), b: Ls("u2c") },
+    { id: "l2c", br: "L", col: 1, date: "2026-12-06", time: "14:00", a: W("l1c"), b: Ls("u2b") },
+    { id: "l2d", br: "L", col: 1, date: "2026-12-06", time: "14:00", a: W("l1d"), b: Ls("u2a") },
+    { id: "l3a", br: "L", col: 2, date: "2026-12-06", time: "18:00", a: W("l2a"), b: W("l2b") },
+    { id: "l3b", br: "L", col: 2, date: "2026-12-06", time: "18:00", a: W("l2c"), b: W("l2d") },
+    { id: "l4a", br: "L", col: 3, date: "2026-12-12", time: "14:00", a: W("l3a"), b: Ls("u3b") },
+    { id: "l4b", br: "L", col: 3, date: "2026-12-12", time: "14:00", a: W("l3b"), b: Ls("u3a") },
+    { id: "l5", br: "L", col: 4, date: "2026-12-12", time: "18:00", a: W("l4a"), b: W("l4b") },
+    { id: "lf", br: "L", col: 5, date: "2026-12-13", time: "14:00", a: W("l5"), b: Ls("uf") }
+  ];
+  const PO_COLS = { U: ["Upper Runde 1", "Upper Runde 2", "Upper Halbfinale", "Upper Finale"], L: ["Lower Runde 1", "Lower Runde 2", "Lower Runde 3", "Lower Runde 4", "Lower Runde 5", "Lower Finale"] };
+  const PO_BO = 3;
+  const poM = id => PO_MATCHES.find(m => m.id === id);
+  const poS = () => (state && state.playoffs) || {};
+  const poMS = id => ((poS().matches || {})[id]) || {};
+  function poTeamOf(k){
+    if (!k) return null;
+    const base = PO_TEAMS0[k] || { tag: k, name: k }, o = (poS().teams || {})[k] || {};
+    return { key: k, tag: o.tag || base.tag, name: o.name || base.name, pl: o.pl != null ? o.pl : (base.pl || ""), multi: o.multi || "", custom: !PO_TEAMS0[k] };
+  }
+  const poAllTeams = () => Object.keys(Object.assign({}, PO_TEAMS0, poS().teams || {})).map(poTeamOf);
+  // Wer steht auf Seite a/b eines Matches? Korrektur durch Admin geht vor, sonst aus der Quelle
+  function poSide(m, side, depth){
+    const ov = poMS(m.id).ov || {};
+    if (ov[side] !== undefined && ov[side] !== "") return ov[side] === "-" ? null : ov[side];
+    const src = m[side];
+    if (!src) return null;
+    if (src.t) return src.t;
+    if ((depth || 0) > 20) return null;
+    const r = poResult(poM(src.w || src.l), (depth || 0) + 1);
+    return src.w ? r.win : r.lose;
+  }
+  // Ergebnis: Sieger bei 2 Siegen (Bo3); Freilos: das vorhandene Team kommt kampflos weiter
+  function poResult(m, depth){
+    const a = poSide(m, "a", depth), b = poSide(m, "b", depth), s = poMS(m.id).score || [];
+    const need = Math.ceil(PO_BO / 2), sa = +s[0] || 0, sb = +s[1] || 0;
+    const byeA = !m.a && !(poMS(m.id).ov || {}).a, byeB = !m.b && !(poMS(m.id).ov || {}).b;
+    if (byeA && b) return { a, b, win: b, lose: null, done: true, bye: true };
+    if (byeB && a) return { a, b, win: a, lose: null, done: true, bye: true };
+    if (a && b && sa >= need && sa > sb) return { a, b, win: a, lose: b, done: true, sa, sb };
+    if (a && b && sb >= need && sb > sa) return { a, b, win: b, lose: a, done: true, sa, sb };
+    return { a, b, win: null, lose: null, done: false, sa, sb };
+  }
+  const poSrcLabel = (m, side) => { const s = m[side]; if (!s) return "Freilos"; if (s.w) return "Sieger " + poMatchName(poM(s.w)); if (s.l) return "Verlierer " + poMatchName(poM(s.l)); return "offen"; };
+  function poMatchName(m){
+    const same = PO_MATCHES.filter(x => x.br === m.br && x.col === m.col), i = same.indexOf(m);
+    return (m.br === "U" ? "UB" : "LB") + " " + (PO_COLS[m.br][m.col].replace(/^(Upper|Lower) /, "")) + (same.length > 1 ? " #" + (i + 1) : "");
+  }
+  const poWhen = m => { const d = new Date(m.date + "T00:00:00"); return String(d.getDate()).padStart(2, "0") + "." + String(d.getMonth() + 1).padStart(2, "0") + ". " + m.time; };
+  function poMatchBoxHtml(m){
+    const r = poResult(m), st = poMS(m.id), own = r.a === PO_OWN || r.b === PO_OWN;
+    const row = (side, k, sc, won) => {
+      const t = poTeamOf(k), bye = !m[side] && !(st.ov || {})[side];
+      return '<div class="br-row' + (won ? " win" : "") + (r.done && !won && k ? " lose" : "") + (k === PO_OWN ? " own" : "") + '">' +
+        '<span class="br-tn" title="' + escapeHtml(t ? t.name : poSrcLabel(m, side)) + '">' + (t ? escapeHtml(t.tag) : '<i>' + (bye ? "Freilos" : "TBD") + '</i>') + '</span>' +
+        '<span class="br-sc">' + (r.done && !r.bye ? sc : (sc ? sc : "")) + '</span></div>';
+    };
+    const games = (st.games || []).length;
+    return '<button type="button" class="br-match' + (own ? " own" : "") + (r.done ? " done" : "") + '" data-br="' + m.id + '" id="brm-' + m.id + '">' +
+      '<span class="br-when">' + poWhen(m) + (games ? ' · ' + games + ' Spiel' + (games > 1 ? 'e' : '') + ' gespeichert' : '') + '</span>' +
+      row("a", r.a, r.sa, r.done && r.win === r.a && r.a) + row("b", r.b, r.sb, r.done && r.win === r.b && r.b) + '</button>';
+  }
+  function poBracketHtml(br){
+    const cols = PO_COLS[br];
+    let h = '<div class="br-wrap" data-brk="' + br + '"><svg class="br-lines" aria-hidden="true"></svg><div class="br-cols">';
+    cols.forEach((label, ci) => {
+      const ms = PO_MATCHES.filter(m => m.br === br && m.col === ci);
+      h += '<div class="br-col"><div class="br-colh">' + label + ' <span>(Bo' + PO_BO + ')</span></div><div class="br-colb">';
+      if (br === "U" && ci === 0) h += '<div class="br-match br-ghost"><span class="br-when">Freilos</span><div class="br-row"><span class="br-tn"><i>–</i></span></div><div class="br-row"><span class="br-tn"><i>–</i></span></div></div>';
+      h += ms.map(poMatchBoxHtml).join("") + '</div></div>';
+    });
+    return h + '</div></div>';
+  }
+  // Verbindungslinien nach dem Zeichnen: von jedem Match zu dem Match, in das der Gewinner weiterzieht
+  function poDrawLines(){
+    document.querySelectorAll(".br-wrap").forEach(wrap => {
+      const svg = wrap.querySelector(".br-lines"), box = wrap.getBoundingClientRect();
+      svg.setAttribute("width", wrap.scrollWidth); svg.setAttribute("height", wrap.scrollHeight);
+      const sx = wrap.scrollLeft, paths = [];
+      const pt = (el, right) => { const r = el.getBoundingClientRect(); return [(right ? r.right : r.left) - box.left + sx, r.top + r.height / 2 - box.top]; };
+      PO_MATCHES.filter(m => m.br === wrap.dataset.brk).forEach(m => ["a", "b"].forEach(side => {
+        const s = m[side], to = document.getElementById("brm-" + m.id);
+        let from = s && s.w ? document.getElementById("brm-" + s.w) : null;
+        if (!s && m.br === "U") return;
+        if (m.id === "u2a" && side === "a") from = wrap.querySelector(".br-ghost");
+        if (!from || !to) return;
+        const [x1, y1] = pt(from, true), [x2, y2] = pt(to, false), mx = x1 + (x2 - x1) / 2;
+        paths.push("M" + x1 + " " + y1 + " H" + mx + " V" + y2 + " H" + x2);
+      }));
+      svg.innerHTML = paths.map(d => '<path d="' + d + '"/>').join("");
     });
   }
-  // Teamdaten: Grundwerte + Änderungen aus der Datenbank
-  function poTeam(t){
-    const o = (((state.playoffs || {}).teams) || {})[t.id] || {};
-    return { id: t.id, name: o.name || poNameFromSlug(t.slug), url: PO_PL_BASE + t.slug, dq: o.dq != null ? !!o.dq : t.dq0, multi: o.multi || "" };
-  }
-  function poOwnId(){ const m = String(plTeamLink() || "").match(/\/teams\/(\d+)-/); return m ? m[1] : ""; }
-  function poParseMulti(txt){
-    txt = String(txt || "").trim(); if (!txt) return [];
-    let region = "euw", names = txt;
-    const m = txt.match(/op\.gg\/(?:[a-z]{2}\/)?(?:lol\/)?multisearch\/([a-z0-9]+)/i);
-    if (m){ region = m[1].toLowerCase(); try { names = new URL(withProtocol(txt)).searchParams.get("summoners") || ""; } catch (e) { names = ""; } }
-    const out = [], seen = new Set();
-    names.split(/[,\n]/).forEach(s => {
-      s = s.trim(); const i = s.lastIndexOf("#"); if (i <= 0 || i === s.length - 1) return;
-      const g = { region: region, name: s.slice(0, i).trim().normalize("NFC"), tag: s.slice(i + 1).trim().normalize("NFC") };
-      const k = riotKey(g); if (!seen.has(k)){ seen.add(k); out.push(g); }
-    });
-    return out.slice(0, 10);
-  }
-  const PO = { tab: "all", hideDq: true };
-  try { const s = JSON.parse(localStorage.getItem("po_view") || "{}"); if (s.tab) PO.tab = s.tab; if (s.hideDq != null) PO.hideDq = !!s.hideDq; } catch (e) {}
-  function poSaveView(){ try { localStorage.setItem("po_view", JSON.stringify({ tab: PO.tab, hideDq: PO.hideDq })); } catch (e) {} }
-  function poSetTeam(id, patch){
-    mutateState(s => { s.playoffs = s.playoffs || {}; s.playoffs.teams = s.playoffs.teams || {}; s.playoffs.teams[id] = Object.assign({}, s.playoffs.teams[id] || {}, patch); });
-  }
-  function poTeamHtml(t, own){
-    const multiOk = poParseMulti(t.multi).length > 0;
-    return '<div class="po-team' + (own ? " own" : "") + (t.dq ? " dq" : "") + '"><div class="po-team-head">' +
-      '<span class="po-tname" title="' + escapeHtml(t.name) + '">' + escapeHtml(t.name) + (own ? ' <span class="po-own">Wir</span>' : '') + (t.dq ? ' <span class="po-dq">DQ</span>' : '') + '</span>' +
-      '<span class="po-links">' +
-        '<a href="' + escapeHtml(t.url) + '" target="_blank" rel="noopener noreferrer" title="Prime-League-Seite"><img src="' + ICON_PRIMELEAGUE + '" alt="PL"></a>' +
-        (multiOk ? '<a href="' + escapeHtml(withProtocol(t.multi)) + '" target="_blank" rel="noopener noreferrer" title="OP.GG Multisearch"><img src="' + ICON_OPGG + '" alt="OP.GG"></a>' : '<span class="po-nolink" title="Kein Multisearch-Link"><img src="' + ICON_OPGG + '" alt=""></span>') +
-        (isAdmin() ? '<button type="button" class="po-edit" data-po-edit="' + t.id + '" title="Team bearbeiten">' + ICO.pen + '</button>' : '') +
-      '</span></div></div>';
-  }
+  window.addEventListener("resize", () => { if (getRoute().view === "playoffs") poDrawLines(); });
   function renderPlayoffs(){
     const el = document.getElementById("viewPlayoffs"); if (!el) return;
-    const own = poOwnId();
-    const groups = poGroups().map(g => Object.assign({}, g, { teams: g.teams.map(poTeam) }));
-    const ownGroup = groups.find(g => g.teams.some(t => t.id === own));
-    const vis = t => !(PO.hideDq && t.dq);
-    const tabs = [["all", "Alle"], ["4", "Div 4 Absteiger"], ["5", "Div 5 Aufsteiger"]];
-    const inTab = g => PO.tab === "all" || String(g.div) === PO.tab;
-    const allTeams = groups.filter(inTab).flatMap(g => g.teams.filter(vis));
-    const withMulti = allTeams.filter(t => poParseMulti(t.multi).length).length;
+    // nächstes eigenes Match (für den Hinweis oben)
+    const next = PO_MATCHES.find(m => { const r = poResult(m); return !r.done && (r.a === PO_OWN || r.b === PO_OWN); });
     let h = '<div class="nav-links"><a href="#" class="back-link">' + ICO.left + ' Hauptseite</a></div>';
     h += '<h2 class="section-heading">Playoffs</h2>';
-    h += '<p class="manage-hint po-intro">Alle Teams, die uns in den Auf- und Abstiegs-Playoffs zugelost werden könnten: die Absteiger aus Div 4 und die Aufsteiger aus Div 5, nach Gruppen. ' +
-      withMulti + ' von ' + allTeams.length + ' Teams haben einen OP.GG-Multisearch-Link.</p>';
-    h += '<div class="po-bar">' +
-      '<span class="rc-seg">' + tabs.map(([k, l]) => '<button type="button" data-po-tab="' + k + '" class="' + (PO.tab === k ? "on" : "") + '">' + l + '</button>').join("") + '</span>' +
-      '<label class="po-check"><input type="checkbox" data-po-dq' + (PO.hideDq ? " checked" : "") + '> DQ ausblenden</label>' +
-    '</div>';
-    [4, 5].filter(d => PO.tab === "all" || String(d) === PO.tab).forEach(d => {
-      h += '<h3 class="po-div">' + (d === 4 ? "Div 4 · Absteiger" : "Div 5 · Aufsteiger") + '</h3><div class="po-grid">';
-      groups.filter(g => g.div === d).forEach(g => {
-        const ts = g.teams.filter(vis); if (!ts.length) return;
-        const mine = ownGroup && ownGroup.id === g.id;
-        h += '<section class="po-group' + (mine ? " own" : "") + '"><div class="po-ghead"><span>Gruppe ' + g.id + '</span>' + (mine ? '<span class="po-own">Unsere Gruppe</span>' : '') + '</div>' + ts.map(t => poTeamHtml(t, t.id === own)).join("") + '</section>';
-      });
-      h += '</div>';
-    });
+    if (next){ const r = poResult(next), opp = poTeamOf(r.a === PO_OWN ? r.b : r.a);
+      h += '<div class="br-next" data-br="' + next.id + '"><b>Nächstes Match:</b> ' + poMatchName(next) + ' · ' + poWhen(next) + ' · gegen ' + (opp ? escapeHtml(opp.name) : '<i>' + poSrcLabel(next, r.a === PO_OWN ? "b" : "a") + '</i>') + '</div>'; }
+    h += '<h3 class="br-title">Upper Bracket</h3>' + poBracketHtml("U");
+    h += '<h3 class="br-title">Lower Bracket</h3>' + poBracketHtml("L");
+    if (isAdmin()) h += poTeamsAdminHtml();
     el.innerHTML = h;
+    requestAnimationFrame(poDrawLines);
   }
-  function openPoEditModal(id){
-    const base = poGroups().flatMap(g => g.teams).find(t => t.id === id); if (!base) return;
-    const t = poTeam(base);
-    const overlay = document.getElementById("modalOverlay"), box = document.getElementById("modalBox");
-    openModalTarget = { kind: "po-edit" };
-    box.className = "modal-box";
-    box.innerHTML = '<div class="modal-head"><h3>Team bearbeiten</h3><button class="modal-close" id="modalCloseBtn" type="button">' + ICO.x + '</button></div>' +
-      '<div class="modal-section-title">Name</div><input type="text" id="poName" style="width:100%" value="' + escapeHtml(t.name) + '">' +
-      '<div class="modal-section-title">OP.GG-Multisearch</div><input type="text" id="poMulti" style="width:100%" placeholder="https://op.gg/de/lol/multisearch/euw?summoners=…" value="' + escapeHtml(t.multi) + '">' +
-      '<div class="gt-msg" id="poMultiMsg"></div>' +
-      '<label class="modal-check"><input type="checkbox" id="poDq"' + (t.dq ? " checked" : "") + '> Disqualifiziert (DQ)</label>' +
-      '<p class="manage-hint"><a href="' + escapeHtml(t.url) + '" target="_blank" rel="noopener noreferrer">Prime-League-Seite öffnen</a></p>' +
-      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="btn small" type="button" id="poCancel">Abbrechen</button><button class="btn small" type="button" id="poSave">Speichern</button></div>';
-    overlay.style.display = "flex"; overlay.classList.remove("closing");
-    const $ = i => document.getElementById(i);
-    const chk = () => { const v = $("poMulti").value.trim(), n = poParseMulti(v).length; $("poMultiMsg").textContent = v ? (n ? n + " Spieler erkannt" : "Kein gültiger Multisearch-Link") : ""; };
-    $("poMulti").addEventListener("input", chk); chk();
-    $("poCancel").addEventListener("click", closeModal); $("modalCloseBtn").addEventListener("click", closeModal);
-    $("poSave").addEventListener("click", () => {
-      const multi = $("poMulti").value.trim(), patch = { name: $("poName").value.trim() || poNameFromSlug(base.slug), multi: multi, dq: $("poDq").checked };
-      closeModal(); poSetTeam(id, patch);
+  // ---------- Teams verwalten (Admin) ----------
+  function poTeamsAdminHtml(){
+    const open = !!PO_UI.teamsOpen;
+    let h = '<section class="br-teams"><button type="button" class="br-teams-h" data-br-teams>' + (open ? "▾" : "▸") + ' Teams bearbeiten</button>';
+    if (!open) return h + '</section>';
+    h += '<p class="manage-hint">Kürzel, Name, Prime-League-Link und OP.GG-Multisearch pro Team. Der Multisearch-Link wird beim Scouting und zum Zuordnen der Spiele genutzt.</p><div class="br-tlist">';
+    poAllTeams().forEach(t => {
+      h += '<div class="br-trow" data-br-team="' + t.key + '">' +
+        '<input type="text" data-f="tag" value="' + escapeHtml(t.tag) + '" placeholder="Kürzel">' +
+        '<input type="text" data-f="name" value="' + escapeHtml(t.name) + '" placeholder="Name">' +
+        '<input type="text" data-f="pl" value="' + escapeHtml(t.pl) + '" placeholder="Prime-League-Link">' +
+        '<input type="text" data-f="multi" value="' + escapeHtml(t.multi) + '" placeholder="OP.GG-Multisearch-Link">' +
+        '</div>';
     });
+    return h + '</div></section>';
+  }
+  const PO_UI = { teamsOpen: false };
+  function poMut(fn){ mutateState(s => { s.playoffs = s.playoffs || {}; s.playoffs.teams = s.playoffs.teams || {}; s.playoffs.matches = s.playoffs.matches || {}; fn(s.playoffs); }); }
+  // ---------- Match-Fenster ----------
+  function openPoMatchModal(mid){
+    const m = poM(mid); if (!m) return;
+    const keep = captureFocus(document.getElementById("modalBox"));
+    openModalTarget = { kind: "po-match", mid: mid };
+    const r = poResult(m), st = poMS(mid), adm = isAdmin();
+    const overlay = document.getElementById("modalOverlay"), box = document.getElementById("modalBox");
+    box.className = "modal-box br-modal";
+    const teamHtml = side => {
+      const k = side === "a" ? r.a : r.b, t = poTeamOf(k);
+      let x = '<div class="br-mteam' + (k === PO_OWN ? " own" : "") + (r.done && r.win === k && k ? " win" : "") + '">';
+      x += '<div class="br-mtn">' + (t ? escapeHtml(t.name) + ' <span class="br-mtag">' + escapeHtml(t.tag) + '</span>' : '<i>' + poSrcLabel(m, side) + '</i>') + '</div>';
+      if (t){
+        const multi = parseMultisearch(t.multi);
+        x += '<div class="br-mlinks">' +
+          (t.pl ? '<a href="' + escapeHtml(withProtocol(t.pl)) + '" target="_blank" rel="noopener noreferrer"><img src="' + ICON_PRIMELEAGUE + '" alt=""> Prime League</a>' : '') +
+          (multi.length ? '<a href="' + escapeHtml(withProtocol(t.multi)) + '" target="_blank" rel="noopener noreferrer"><img src="' + ICON_OPGG + '" alt=""> OP.GG Multi</a>' : '<span class="br-dim">kein Multisearch-Link</span>') +
+        '</div>';
+        if (k !== PO_OWN && (r.a === PO_OWN || r.b === PO_OWN)) x += '<button type="button" class="btn small" data-br-scout="' + mid + '">Scouting öffnen</button>';
+      }
+      if (adm){
+        const ov = (st.ov || {})[side] || "";
+        x += '<label class="br-ov"><span>Team korrigieren</span><select data-br-ov="' + side + '"><option value="">automatisch' + (m[side] ? " (" + escapeHtml(poSrcLabel(m, side)) + ")" : "") + '</option><option value="-"' + (ov === "-" ? " selected" : "") + '>leer / Freilos</option>' +
+          poAllTeams().map(tt => '<option value="' + tt.key + '"' + (ov === tt.key ? " selected" : "") + '>' + escapeHtml(tt.tag + " – " + tt.name) + '</option>').join("") + '</select></label>';
+      }
+      return x + '</div>';
+    };
+    let h = '<div class="modal-head"><h3>' + poMatchName(m) + ' · ' + poWhen(m) + ' · Bo' + PO_BO + '</h3><button class="modal-close" id="modalCloseBtn" type="button">' + ICO.x + '</button></div>';
+    h += '<div class="br-mgrid">' + teamHtml("a") + '<div class="br-mscore">' +
+      (adm ? '<input type="number" min="0" max="' + Math.ceil(PO_BO / 2) + '" data-br-sc="0" value="' + (r.sa || 0) + '"><span>:</span><input type="number" min="0" max="' + Math.ceil(PO_BO / 2) + '" data-br-sc="1" value="' + (r.sb || 0) + '">'
+           : '<b>' + (r.sa || 0) + '</b><span>:</span><b>' + (r.sb || 0) + '</b>') + '</div>' + teamHtml("b") + '</div>';
+    // Spiele
+    const games = st.games || [];
+    h += '<div class="modal-section-title">Spiele</div>';
+    if (games.length) h += games.map((g, i) => poGameHtml(g, i, r)).join("");
+    else h += '<p class="manage-hint">Noch keine Spiele gespeichert.</p>';
+    if (adm){
+      h += '<div class="br-gadd"><input type="text" id="brGameId" placeholder="Game-ID, z. B. EUW1_7123456789 (mehrere mit Komma)">' +
+        '<button type="button" class="btn small" id="brGameLoad"' + (RIOT.on ? "" : " disabled") + '>Laden &amp; speichern</button></div>' +
+        '<div class="gt-msg" id="brGameMsg">' + (RIOT.on ? "" : "Spiele laden geht nur lokal mit laufendem Riot-Helfer.") + '</div>';
+    }
+    box.innerHTML = h;
+    overlay.style.display = "flex"; overlay.classList.remove("closing");
+    restoreFocus(box, keep);
+    const $ = id => document.getElementById(id);
+    $("modalCloseBtn").addEventListener("click", closeModal);
+    box.querySelectorAll("[data-br-sc]").forEach(inp => inp.addEventListener("change", () => {
+      const v = [0, 1].map(i => Math.max(0, Math.min(Math.ceil(PO_BO / 2), parseInt(box.querySelector('[data-br-sc="' + i + '"]').value, 10) || 0)));
+      poMut(p => { p.matches[mid] = Object.assign({}, p.matches[mid] || {}, { score: v }); });
+    }));
+    box.querySelectorAll("[data-br-ov]").forEach(sel => sel.addEventListener("change", () => {
+      poMut(p => { const x = p.matches[mid] = Object.assign({}, p.matches[mid] || {}); x.ov = Object.assign({}, x.ov || {}); if (sel.value) x.ov[sel.dataset.brOv] = sel.value; else delete x.ov[sel.dataset.brOv]; });
+    }));
+    box.querySelectorAll("[data-br-gdel]").forEach(b => b.addEventListener("click", async () => {
+      if (!(await uiConfirm("Gespeichertes Spiel entfernen?"))) return;
+      poMut(p => { const x = p.matches[mid]; if (x && x.games) x.games.splice(+b.dataset.brGdel, 1); });
+    }));
+    const sc = box.querySelector("[data-br-scout]"); if (sc) sc.addEventListener("click", () => poOpenScouting(mid));
+    const gl = $("brGameLoad"); if (gl) gl.addEventListener("click", () => poLoadGames(mid));
+    const gi = $("brGameId"); if (gi) gi.addEventListener("keydown", e => { if (e.key === "Enter") poLoadGames(mid); });
+  }
+  // Scouting: Spieltag für dieses Match anlegen (bzw. vorhandenen nehmen) und den Multisearch-Link vorbereiten
+  function poOpenScouting(mid){
+    const m = poM(mid), r = poResult(m), opp = poTeamOf(r.a === PO_OWN ? r.b : r.a); if (!opp) return;
+    const ex = (state.matchdays || []).find(x => x.poMatch === mid && x.poOpp === opp.key);
+    if (opp.multi) RIOT.link = opp.multi;
+    closeModal();
+    if (ex){ location.hash = "draft/" + encodeURIComponent(ex.id); return; }
+    const id = uid("md");
+    mutateState(s => { s.matchdays = s.matchdays || []; s.matchdays.push({ id: id, label: "Playoffs " + poMatchName(m), date: m.date, time: m.time, opponent: opp.tag, plLink: opp.pl || "", reschedule: [], createdAt: Date.now(), poMatch: mid, poOpp: opp.key }); });
+    setTimeout(() => { location.hash = "draft/" + encodeURIComponent(id); }, 30);
+  }
+  // ---------- Spiele über die Game-ID laden und speichern ----------
+  async function poLoadGames(mid){
+    const inp = document.getElementById("brGameId"), msg = document.getElementById("brGameMsg"), btn = document.getElementById("brGameLoad");
+    const ids = String(inp.value || "").split(/[\s,;]+/).map(x => x.trim().toUpperCase()).filter(Boolean).map(x => /^\d+$/.test(x) ? "EUW1_" + x : x);
+    if (!ids.length){ msg.textContent = "Bitte eine Game-ID eintragen."; return; }
+    btn.disabled = true;
+    const m = poM(mid), r = poResult(m), got = [], errs = [];
+    for (const id of ids){
+      msg.textContent = "Lade " + id + " …";
+      try {
+        const j = await (await fetch("/riot/match?id=" + encodeURIComponent(id))).json();
+        if (j.error || !j.match){ errs.push(id + ": " + (j.error || "keine Daten")); continue; }
+        got.push(poGameSummary(j.match, r));
+        // vollständige Rohdaten getrennt ablegen (eigenes Dokument, damit der Team-Stand klein bleibt)
+        try { if (dbRef) await dbRef.parent.doc("game_" + j.id).set({ id: j.id, poMatch: mid, at: Date.now(), raw: JSON.stringify(j.match) }); } catch (e){ console.warn("Rohdaten nicht gespeichert", e); }
+      } catch (e){ errs.push(id + ": " + (e.message || e)); }
+    }
+    if (got.length) poMut(p => {
+      const x = p.matches[mid] = Object.assign({}, p.matches[mid] || {});
+      const list = (x.games || []).filter(g => !got.some(n => n.id === g.id));
+      x.games = list.concat(got).sort((a, b) => (a.at || 0) - (b.at || 0));
+      // Ergebnis aus den Spielen ableiten, wenn noch keins eingetragen ist
+      if (!x.score || (!x.score[0] && !x.score[1])){
+        const wa = x.games.filter(g => g.winKey && g.winKey === r.a).length, wb = x.games.filter(g => g.winKey && g.winKey === r.b).length;
+        if (wa || wb) x.score = [wa, wb];
+      }
+    });
+    if (errs.length) setTimeout(() => { const mm = document.getElementById("brGameMsg"); if (mm) mm.textContent = errs.join(" · "); }, 60);
+  }
+  // Kurzfassung eines Spiels für die Anzeige (Picks, Bans, KDA, CS, Gold, Schaden, Items, Objectives)
+  function poGameSummary(match, r){
+    const info = match.info || {}, ps = info.participants || [];
+    const keysOf = k => { const t = poTeamOf(k); return new Set(t ? parseMultisearch(t.multi).map(g => (g.name + "#" + g.tag).toLowerCase()) : []); };
+    const ka = keysOf(r.a), kb = keysOf(r.b);
+    const sideTeam = {};
+    [100, 200].forEach(tid => {
+      const names = ps.filter(p => p.teamId === tid).map(p => ((p.riotIdGameName || p.summonerName || "") + "#" + (p.riotIdTagline || "")).toLowerCase());
+      const hitA = names.filter(n => ka.has(n)).length, hitB = names.filter(n => kb.has(n)).length;
+      sideTeam[tid] = hitA > hitB ? r.a : hitB > hitA ? r.b : null;
+    });
+    if (sideTeam[100] && !sideTeam[200]) sideTeam[200] = sideTeam[100] === r.a ? r.b : r.a;
+    if (sideTeam[200] && !sideTeam[100]) sideTeam[100] = sideTeam[200] === r.a ? r.b : r.a;
+    const teams = {};
+    (info.teams || []).forEach(t => {
+      const o = t.objectives || {};
+      teams[t.teamId] = { key: sideTeam[t.teamId] || null, win: !!t.win, bans: (t.bans || []).map(b => b.championId).filter(x => x > 0),
+        k: (o.champion || {}).kills || 0, tw: (o.tower || {}).kills || 0, dr: (o.dragon || {}).kills || 0, bn: (o.baron || {}).kills || 0, gr: (o.horde || {}).kills || 0 };
+    });
+    const winTid = (info.teams || []).find(t => t.win);
+    const POS = { TOP: 0, JUNGLE: 1, MIDDLE: 2, BOTTOM: 3, UTILITY: 4 };
+    return {
+      id: (match.metadata || {}).matchId || "", at: info.gameStartTimestamp || info.gameCreation || 0, dur: info.gameDuration || 0, q: info.queueId,
+      win: winTid ? winTid.teamId : 0, winKey: winTid ? (sideTeam[winTid.teamId] || null) : null, teams: teams,
+      p: ps.slice().sort((a, b) => (a.teamId - b.teamId) || ((POS[a.teamPosition] ?? 9) - (POS[b.teamPosition] ?? 9))).map(p => ({
+        t: p.teamId, n: p.riotIdGameName || p.summonerName || "", tg: p.riotIdTagline || "", c: p.championName, pos: p.teamPosition || "",
+        k: p.kills, d: p.deaths, a: p.assists, cs: (p.totalMinionsKilled || 0) + (p.neutralMinionsKilled || 0), g: p.goldEarned, dmg: p.totalDamageDealtToChampions, vs: p.visionScore,
+        it: [p.item0, p.item1, p.item2, p.item3, p.item4, p.item5, p.item6].filter(x => x > 0)
+      }))
+    };
+  }
+  function poGameHtml(g, i, r){
+    const mins = Math.floor(g.dur / 60) + ":" + String(g.dur % 60).padStart(2, "0");
+    const champById2 = key => { const c = CHAMPIONS.find(x => x.key === String(key)); return c ? c.id : ""; };
+    const side = tid => {
+      const t = g.teams[tid] || {}, tm = poTeamOf(t.key);
+      const head = '<div class="br-gside-h' + (t.win ? " win" : "") + '"><b>' + (tm ? escapeHtml(tm.tag) : (tid === 100 ? "Blau" : "Rot")) + '</b> ' + (t.win ? "Sieg" : "Niederlage") +
+        '<span class="br-gobj">' + t.k + ' Kills · ' + t.tw + ' Türme · ' + t.dr + ' Drachen · ' + t.bn + ' Baron</span></div>';
+      const bans = (t.bans || []).map(champById2).filter(Boolean);
+      const rows = g.p.filter(p => p.t === tid).map(p => '<div class="br-gp"><img src="' + championIconUrl(p.c) + '" alt="" title="' + escapeHtml(champName(p.c)) + '"><span class="br-gpn">' + escapeHtml(p.n) + '</span>' +
+        '<span class="br-gpk">' + p.k + '/' + p.d + '/' + p.a + '</span><span class="br-gpx">' + p.cs + ' CS</span><span class="br-gpx">' + (p.g / 1000).toFixed(1) + 'k</span><span class="br-gpx">' + (p.dmg / 1000).toFixed(1) + 'k Dmg</span></div>').join("");
+      return '<div class="br-gside side' + tid + '">' + head + (bans.length ? '<div class="br-bans">Bans ' + bans.map(b => '<img src="' + championIconUrl(b) + '" alt="" title="' + escapeHtml(champName(b)) + '">').join("") + '</div>' : '') + rows + '</div>';
+    };
+    return '<div class="br-game"><div class="br-gh"><b>Spiel ' + (i + 1) + '</b><span>' + escapeHtml(g.id) + ' · ' + mins + ' min' + (g.at ? ' · ' + new Date(g.at).toLocaleDateString("de-DE") : '') + '</span>' +
+      (isAdmin() ? '<button type="button" class="po-x" data-br-gdel="' + i + '" title="Spiel entfernen">' + ICO.x + '</button>' : '') + '</div>' +
+      '<div class="br-gsides">' + side(100) + side(200) + '</div></div>';
   }
   document.addEventListener("click", e => {
     const v = document.getElementById("viewPlayoffs"); if (!v || !v.contains(e.target)) return;
-    const b = e.target.closest("[data-po-tab],[data-po-edit]"); if (!b) return;
-    if (b.dataset.poTab){ PO.tab = b.dataset.poTab; poSaveView(); renderPlayoffs(); }
-    else if (b.dataset.poEdit) openPoEditModal(b.dataset.poEdit);
+    const b = e.target.closest("[data-br],[data-br-teams]"); if (!b) return;
+    if (b.hasAttribute("data-br-teams")){ PO_UI.teamsOpen = !PO_UI.teamsOpen; renderPlayoffs(); return; }
+    if (CHAMPIONS.length) openPoMatchModal(b.dataset.br); else loadChampions().then(() => openPoMatchModal(b.dataset.br));
   });
   document.addEventListener("change", e => {
-    if (e.target && e.target.hasAttribute && e.target.hasAttribute("data-po-dq")){ PO.hideDq = e.target.checked; poSaveView(); renderPlayoffs(); }
+    const row = e.target.closest && e.target.closest("[data-br-team]"); if (!row) return;
+    const k = row.dataset.brTeam, f = e.target.dataset.f, val = e.target.value.trim();
+    poMut(p => { p.teams[k] = Object.assign({}, p.teams[k] || {}); p.teams[k][f] = val; });
   });
 
   function render(){
@@ -5567,14 +5735,6 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     if (poEl) poEl.style.display = "none";
     const poBtn = document.getElementById("poBtn");
     if (poBtn){ poBtn.classList.toggle("on", route.view === "playoffs"); poBtn.setAttribute("href", route.view === "playoffs" ? "#" : "#playoffs"); poBtn.title = route.view === "playoffs" ? "Hauptseite" : "Playoffs"; }
-    const gameEl = document.getElementById("viewGame");
-    if (gameEl) gameEl.style.display = "none";
-    const gameBtn = document.getElementById("gameBtn");
-    if (gameBtn){
-      gameBtn.style.display = RIOT.on && isAdmin() ? "" : "none";
-      gameBtn.classList.toggle("on", route.view === "game");
-      gameBtn.setAttribute("href", route.view === "game" ? "#" : "#game");
-    }
     calEl.style.display = "none";
     manageEl.style.display = "none";
     legalEl.style.display = "none";
@@ -5605,9 +5765,6 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     } else if (route.view === "manage"){
       manageEl.style.display = "";
       renderManage();
-    } else if (route.view === "game" && RIOT.on && gameEl){
-      gameEl.style.display = "";
-      renderGameTest(gameEl);
     } else if (route.view === "playoffs" && poEl){
       poEl.style.display = "";
       renderPlayoffs();
@@ -5630,8 +5787,9 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     }
 
     if (openModalTarget){
-      if (openModalTarget.kind === "matchday-add" || openModalTarget.kind === "cal-entry" || openModalTarget.kind === "cal-proposal" || openModalTarget.kind === "pl-paste" || openModalTarget.kind === "po-edit") { /* Eingabeformular bleibt unverändert stehen */ }
+      if (openModalTarget.kind === "matchday-add" || openModalTarget.kind === "cal-entry" || openModalTarget.kind === "cal-proposal" || openModalTarget.kind === "pl-paste") { /* Eingabeformular bleibt unverändert stehen */ }
       else if (openModalTarget.kind === "matchday-edit") openMatchdayEditModal(openModalTarget.matchdayId);
+      else if (openModalTarget.kind === "po-match") openPoMatchModal(openModalTarget.mid);
       else openRescheduleModal(openModalTarget.matchdayId, openModalTarget.proposalId);
     }
     if (pickerState) renderPickerGrid();
@@ -5642,7 +5800,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       requestAnimationFrame(() => { if (location.hash === renderKey && Math.abs(window.scrollY - keepY) > 2) window.scrollTo(0, keepY); });
     }
     if (lastRenderKey !== null && lastRenderKey !== renderKey){
-      const vis = [mainEl, playerEl, championsEl, draftEl, manageEl, calEl, poEl, gameEl, legalEl].filter(Boolean).find(el => el.style.display !== "none");
+      const vis = [mainEl, playerEl, championsEl, draftEl, manageEl, calEl, poEl, legalEl].filter(Boolean).find(el => el.style.display !== "none");
       if (vis) fadeIn(vis, 8);
     }
     if (lastRenderKey !== null && lastRenderKey !== renderKey){
