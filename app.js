@@ -5767,14 +5767,14 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     if (next){ const r = poResult(next), opp = poTeamOf(r.a === PO_OWN ? r.b : r.a);
       h += '<div class="br-next" data-br="' + next.id + '"><b>Nächstes Match:</b> ' + poMatchName(next) + ' · ' + poWhen(next) + ' · gegen ' + (opp ? escapeHtml(opp.name) : '<i>' + poSrcLabel(next, r.a === PO_OWN ? "b" : "a") + '</i>') + '</div>'; }
     const nScout = ((state.playoffs || {}).scout || []).length;
-    h += '<div class="br-loadall">' + (PO_RUN.on
+    if (RIOT.on || PO_RUN.on || PL_RUN.on) h += '<div class="br-loadall">' + (PO_RUN.on
       ? '<button type="button" class="btn small" data-br-stop>Abbrechen</button><span>' + escapeHtml(PO_RUN.txt) + '</span>'
       : (() => { const o = poTeamOrder(), tags = h => o.filter(x => x.key !== PO_OWN && x.half === h).map(x => x.tag).join(", ");
           const b = (h, lbl, tt) => '<button type="button" class="btn small" data-br-loadall="' + h + '"' + (RIOT.on ? "" : " disabled") + ' title="' + escapeHtml(tt) + '">' + lbl + '</button>';
           return b("top", "Riot: obere Hälfte", "Nur Riot. Eigenes Team und nach Nähe: " + tags("top")) + b("bottom", "Riot: untere Hälfte", "Nur Riot. Nach Bracket-Reihenfolge: " + tags("bottom")) +
             b("", "Riot: alle", "Nur Riot für alle Teams, die nächsten Gegner zuerst; Teams ohne Einträge werden übersprungen"); })() +
         '<span>' + (RIOT.on ? "Riot · " + nScout + " Scouting-Seiten" + (PO_RUN.txt ? " · zuletzt: " + escapeHtml(PO_RUN.txt) : "") : "nur lokal mit laufendem Riot-Helfer") + '</span>') + '</div>';
-    h += '<div class="br-loadall">' + (PL_RUN.on
+    if (RIOT.on || PO_RUN.on || PL_RUN.on) h += '<div class="br-loadall">' + (PL_RUN.on
       ? '<button type="button" class="btn small" data-br-plstop>PL abbrechen</button><span>Prime League: ' + escapeHtml(PL_RUN.txt) + '</span>'
       : ['top', 'bottom', ''].map(hf => '<button type="button" class="btn small" data-br-plall="' + hf + '"' + (RIOT.on ? "" : " disabled") + ' title="Nur Prime-League-Daten laden, unabhängig von Riot (kann parallel zu einem Riot-Lauf laufen)">' + (hf === "top" ? "PL: obere Hälfte" : hf === "bottom" ? "PL: untere Hälfte" : "PL: alle") + '</button>').join("") +
         '<span>' + (RIOT.on ? (PL_RUN.txt ? "Prime League zuletzt: " + escapeHtml(PL_RUN.txt) : "Prime League separat") : "nur lokal mit laufendem Riot-Helfer") + '</span>') + '</div>';
