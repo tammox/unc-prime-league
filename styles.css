@@ -3330,3 +3330,11 @@ button, input, select, textarea { font-family: inherit; }
 /* Bracket-Seite breiter als der normale Inhalt, damit das Lower Bracket ganz hineinpasst */
 #viewPlayoffs { width: min(1560px, calc(100vw - 32px)); position: relative; left: 50%; transform: translateX(-50%); }
 .br-mscore input { background: var(--panel); color: var(--text); border: 1px solid var(--border); padding: 4px 0; font: inherit; font-size: 1.1rem; font-weight: 700; }
+/* Playoffs: Scouting-Knopf pro Team im Bracket */
+.br-row { gap: 6px; }
+.br-tn { flex: 1; min-width: 0; }
+.br-scout { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; color: var(--text-dim); border: 1px solid transparent; cursor: pointer; flex: none; }
+.br-scout:hover, .br-scout:focus-visible { color: var(--accent); border-color: var(--border); outline: none; }
+.br-scout svg { width: 12px; height: 12px; }
+.br-trow { grid-template-columns: 90px 1fr 1.3fr 1.6fr auto; }
+.nav-links .back-link + .back-link { margin-left: 14px; }

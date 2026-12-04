@@ -3351,9 +3351,11 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   // Ziele für Riot-/Prime-League-Daten: Spieler (Schlüssel = Spieler-ID) oder Gegner im Draft (Schlüssel "E~Spieltag~Rolle")
   const isEK = k => String(k).indexOf("E~") === 0;
   const tkey = (mdId, role) => "E~" + mdId + "~" + role;
+  // Spieltag zu einer ID: echte Spieltage und die Scouting-Seiten der Playoff-Teams (state.playoffs.scout)
+  function mdFind(s, id){ return (s && s.matchdays || []).find(m => m.id === id) || ((s && s.playoffs && s.playoffs.scout) || []).find(m => m.id === id) || null; }
   function tgtGet(key){
     if (isEK(key)){
-      const a = String(key).split("~"), md = (state.matchdays || []).find(m => m.id === a[1]);
+      const a = String(key).split("~"), md = mdFind(state, a[1]);
       const e = md && getDraftFor(md).enemy[a[2]];
       if (!e) return null;
       const g = parseOpgg(e.opgg);
@@ -3793,6 +3795,49 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     if (parsePrimeLeague(o.pl || "")) await plSeason([k], full);
     if (parseOpgg(o.opgg || "")) await riotComplete([k]);
   });
+  // Nur Riot neu laden (ohne Prime League)
+  document.addEventListener("click", ev => {
+    const b = ev.target.closest && ev.target.closest("[data-scout-riot]"); if (!b || RIOT.seasonBusy) return;
+    riotComplete([b.dataset.scoutRiot]);
+  });
+  // Spieler tauschen: neuer OP.GG- und Prime-League-Link für diese Position; Daten des alten Spielers werden entfernt
+  document.addEventListener("click", ev => {
+    const b = ev.target.closest && ev.target.closest("[data-scout-swap]"); if (!b) return;
+    openScoutSwapModal(b.dataset.scoutSwap);
+  });
+  function openScoutSwapModal(key){
+    const t = tgtGet(key); if (!t) return;
+    const overlay = document.getElementById("modalOverlay"), box = document.getElementById("modalBox");
+    openModalTarget = { kind: "scout-swap" };
+    box.className = "modal-box";
+    box.innerHTML = '<div class="modal-head"><h3>' + L("Spieler tauschen", "Swap player") + '</h3><button class="modal-close" id="modalCloseBtn" type="button">' + ICO.x + '</button></div>' +
+      '<p class="manage-hint">' + L("Bisher: ", "Current: ") + '<b>' + escapeHtml(t.name || "–") + '</b>. ' + L("Der neue Spieler ersetzt ihn auf dieser Position; Riot- und Prime-League-Daten sowie Markierungen des alten Spielers werden entfernt.", "The new player replaces him on this position; Riot and Prime League data and marks of the old player are removed.") + '</p>' +
+      '<div class="modal-section-title">OP.GG</div><input type="text" id="swOpgg" style="width:100%" placeholder="https://op.gg/de/lol/summoners/euw/Name-TAG"><div class="gt-msg" id="swOpggMsg"></div>' +
+      '<div class="modal-section-title">Prime League</div><input type="text" id="swPl" style="width:100%" placeholder="https://www.primeleague.gg/de/users/123456-name"><div class="gt-msg" id="swPlMsg"></div>' +
+      '<label class="modal-check"><input type="checkbox" id="swPools" checked> ' + L("Champion-Listen (Prio / Low) leeren", "Clear champion lists (Prio / Low)") + '</label>' +
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px"><button class="btn small" type="button" id="swCancel">' + L("Abbrechen", "Cancel") + '</button><button class="btn small" type="button" id="swSave" disabled>' + L("Tauschen", "Swap") + '</button></div>';
+    overlay.style.display = "flex"; overlay.classList.remove("closing");
+    const $ = i => document.getElementById(i);
+    const chk = () => {
+      const o = $("swOpgg").value.trim(), pl = $("swPl").value.trim(), okO = !o || !!parseOpgg(o), okP = !pl || !!parsePrimeLeague(pl);
+      $("swOpggMsg").textContent = o && !okO ? L("Kein gültiger OP.GG-Profil-Link", "Not a valid OP.GG profile link") : "";
+      $("swPlMsg").textContent = pl && !okP ? L("Kein gültiger Prime-League-Profil-Link", "Not a valid Prime League profile link") : "";
+      $("swSave").disabled = !(o || pl) || !okO || !okP;
+    };
+    $("swOpgg").addEventListener("input", chk); $("swPl").addEventListener("input", chk);
+    $("swCancel").addEventListener("click", closeModal); $("modalCloseBtn").addEventListener("click", closeModal);
+    $("swSave").addEventListener("click", () => {
+      const o = $("swOpgg").value.trim(), pl = $("swPl").value.trim(), pools = $("swPools").checked;
+      tgtMutate(key, q => {
+        q.opgg = o; q.pl = pl; q.name = ""; q.rank = ""; q.lp = ""; q.note = "";
+        ["riot", "plst", "marks", "wl", "rc", "ms", "rg", "auto", "fx", "hint", "cr", "cat"].forEach(f => { delete q[f]; });
+        if (pools){ q.champs = []; delete q.prio; }
+      });
+      closeModal();
+      if (RIOT.on) setTimeout(async () => { if (parsePrimeLeague(pl)) await plSeason([key]); if (parseOpgg(o)) await riotComplete([key]); }, 50);
+    });
+    setTimeout(() => $("swOpgg").focus(), 50);
+  }
   document.addEventListener("click", ev => {
     const b = ev.target.closest && ev.target.closest("[data-pl-season]"); if (!b) return;
     const v = b.dataset.plSeason;
@@ -3808,7 +3853,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   });
   function riotHistoryClose(){ const o = document.getElementById("riotHist"); if (o) o.remove(); }
   function riotHistoryOpen(el, mdId, role){
-    const md = (state.matchdays || []).find(m => m.id === mdId); if (!md) return;
+    const md = mdFind(state, mdId); if (!md) return;
     riotHistoryShow(el, getDraftFor(md).enemy[role], role);
   }
   function riotHistoryShow(el, e, role){
@@ -3890,7 +3935,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   }
   // Testspieltag gegen das eigene Team: Links und alle Daten der eigenen Aufstellung aus der Spielerübersicht übernehmen
   function draftCopyPlayers(mdId){
-    const md = (state.matchdays || []).find(m => m.id === mdId); if (!md) return;
+    const md = mdFind(state, mdId); if (!md) return;
     const d0 = getDraftFor(md), src = {};
     LANES.forEach(l => { const pid = draftLineupPlayer(d0, l.id), q = pid ? playerById(pid) : null; if (q) src[l.id] = q; });
     if (!Object.keys(src).length){ RIOT.status = L("Keine Aufstellung für diesen Spieltag eingetragen.", "No lineup set for this matchday."); render(); return; }
@@ -4058,7 +4103,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   }
   function mutateDraft(mdId, fn){
     mutateState(s => {
-      const md = (s.matchdays || []).find(m => m.id === mdId);
+      const md = mdFind(s, mdId);
       if (!md) return;
       md.draft = normalizeDraft(md.draft);
       fn(md.draft, md);
@@ -4460,7 +4505,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   function draftLiveSeed(mdId, g){ mutateDraft(mdId, d => seedLockedBans(d, g, true)); }
   // beim Öffnen eines Spiels: gelockte Bans automatisch übernehmen (einmalig, sobald die Seite feststeht)
   function draftSeedIfNeeded(mdId){
-    const md = (state.matchdays || []).find(m => m.id === mdId);
+    const md = mdFind(state, mdId);
     if (!md) return;
     const gm = getDraftFor(md).games[draftGame];
     if (gm.ourSide && !gm.seeded) mutateDraft(mdId, d => seedLockedBans(d, draftGame));
@@ -4576,10 +4621,11 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       const k = escapeHtml(tkey(mdId, l_.id)), dis = RIOT.seasonBusy ? " disabled" : "";
       const bt = (attr, label, tip) => '<button class="btn small scout-act" type="button" ' + attr + '="' + k + '"' + dis + ' title="' + escapeHtml(tip) + '">' + label + '</button>';
       return '<div class="scout-actions">' +
-        (RIOT.on && (og || pl) ? '<button class="btn small scout-act" type="button" data-scout-upd="' + k + '"' + dis + ' title="' + escapeHtml(L("Neue Spiele laden (Riot und Prime League)", "Load new games (Riot and Prime League)")) + '">' + L("Aktualisieren", "Update") + '</button>' +
-        '<button class="btn small scout-act" type="button" data-scout-full="' + k + '"' + dis + ' title="' + escapeHtml(L("Alles komplett neu laden (Riot und Prime League)", "Reload everything (Riot and Prime League)")) + '">' + L("Neu laden", "Reload") + '</button>' : '') +
+        (RIOT.on && og ? '<button class="btn small scout-act" type="button" data-scout-riot="' + k + '"' + dis + ' title="' + escapeHtml(L("Nur neue Riot-Spiele laden", "Load only new Riot games")) + '">' + L("Riot aktualisieren", "Update Riot") + '</button>' : '') +
+        (RIOT.on && (og || pl) ? '<button class="btn small scout-act" type="button" data-scout-full="' + k + '"' + dis + ' title="' + escapeHtml(L("Alles komplett neu laden (Riot und Prime League)", "Reload everything (Riot and Prime League)")) + '">' + L("Neu laden", "Reload") + '</button>' : '') +
         (RIOT.on && pl ? '<button class="btn small scout-act" type="button" data-pl-season="' + k + '"' + dis + ' title="' + escapeHtml(L("Nur die Prime-League-Daten neu laden", "Reload only the Prime League data")) + '">' + L("PL aktualisieren", "Update PL") + '</button>' : '') +
         '<button class="btn small scout-act" type="button" data-pl-paste="' + k + '" title="' + escapeHtml(L("Prime-League-Daten aus dem Profil einfügen", "Paste Prime League data from the profile")) + '">' + L("PL einfügen", "Paste PL") + '</button>' +
+        '<button class="btn small scout-act" type="button" data-scout-swap="' + k + '" title="' + escapeHtml(L("Anderen Spieler auf dieser Position eintragen (neuer OP.GG- und Prime-League-Link)", "Put another player on this position (new OP.GG and Prime League link)")) + '">' + L("Spieler tauschen", "Swap player") + '</button>' +
       '</div>';
     };
     const og = parseOpgg(e.opgg || ""), pl = parsePrimeLeague(e.pl || "");
@@ -5102,11 +5148,12 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   // ---------- Seite ----------
   function renderDraftView(mdId){
     const container = document.getElementById("viewDraft");
-    const md = (state.matchdays || []).find(m => m.id === mdId);
-    const navLinks = '<div class="nav-links"><a href="#" class="back-link">' + ICO.left + ' Hauptseite</a></div>';
+    const md = mdFind(state, mdId);
+    // von der Playoffs-Seite: links zurück zum Bracket, daneben zur Hauptseite
+    const navLinks = '<div class="nav-links">' + (md && md.poTeam ? '<a href="#playoffs" class="back-link" data-back="playoffs">' + ICO.left + ' Playoffs</a>' : '') +
+      '<a href="#" class="back-link" data-back="">' + ICO.left + ' Hauptseite</a></div>';
     const wireBack = () => {
-      const bl = container.querySelector(".back-link");
-      if (bl) bl.addEventListener("click", e => { e.preventDefault(); location.hash = ""; });
+      container.querySelectorAll(".back-link").forEach(bl => bl.addEventListener("click", e => { e.preventDefault(); location.hash = bl.dataset.back; }));
     };
     if (!md){
       container.innerHTML = navLinks + '<p>Spieltag nicht gefunden.</p>';
@@ -5193,7 +5240,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     if (!el) return;
     const mdId = currentDraftMdId();
     if (!mdId) return;
-    const md = (state.matchdays || []).find(m => m.id === mdId);
+    const md = mdFind(state, mdId);
     if (!md) return;
     const me = getMe();
     const laneLabel = r => { const l = LANES.find(x => x.id === r); return l ? l.label : r; };
@@ -5209,7 +5256,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
           title: "Gegner-Champion: " + laneLabel(role) + " · " + catLabel,
           multi: true,
           getExcluded: () => {
-            const m = (state.matchdays || []).find(x => x.id === mdId);
+            const m = mdFind(state, mdId);
             const dd = m ? getDraftFor(m) : null;
             const ex = dd ? draftFearlessPicked(dd) : new Map();
             if (dd) dd.enemy[role].champs.forEach(c => ex.set(c, "schon im Pool"));
@@ -5316,7 +5363,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
           title: "Ban-Kandidat hinzufügen",
           multi: false,
           getExcluded: () => {
-            const m = (state.matchdays || []).find(x => x.id === mdId);
+            const m = mdFind(state, mdId);
             const dd = m ? getDraftFor(m) : null;
             const ex = dd ? draftFearlessPicked(dd) : new Map();
             if (dd) Object.keys(dd.bans).forEach(k => ex.set(k, "steht schon auf der Ban-Liste"));
@@ -5374,7 +5421,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     if (e.target && e.target.id === "draftSearch"){
       draftSearch = e.target.value;
       const mdId = currentDraftMdId();
-      const md = (state.matchdays || []).find(m => m.id === mdId);
+      const md = mdFind(state, mdId);
       const pool = document.getElementById("draftPool");
       if (md && pool) pool.innerHTML = draftPoolHtml(getDraftFor(md), draftGame);
     }
@@ -5405,6 +5452,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     snz: { tag: "SNZ", name: "SNZ" }, aut: { tag: "AUT", name: "Austrian Supremacy", pl: PO_PL + "211892-austrian-supremacy" }
   };
   const PO_OWN = "unc";
+  const SCOUT_ICO = _ico('<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>', 2.4);
   // Quellen: { t: Team } Startteam, { w: Match } Gewinner, { l: Match } Verlierer, null = Freilos
   const T = k => ({ t: k }), W = m => ({ w: m }), Ls = m => ({ l: m });
   const PO_MATCHES = [
@@ -5441,6 +5489,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   ];
   const PO_COLS = { U: ["Upper Runde 1", "Upper Runde 2", "Upper Halbfinale", "Upper Finale"], L: ["Lower Runde 1", "Lower Runde 2", "Lower Runde 3", "Lower Runde 4", "Lower Runde 5", "Lower Finale"] };
   const PO_BO = 3;
+  const poBo = m => (m.id === "uf" || m.id === "lf") ? 5 : PO_BO;   // Upper- und Lower-Finale sind Bo5
   const poM = id => PO_MATCHES.find(m => m.id === id);
   const poS = () => (state && state.playoffs) || {};
   const poMS = id => ((poS().matches || {})[id]) || {};
@@ -5464,7 +5513,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   // Ergebnis: Sieger bei 2 Siegen (Bo3); Freilos: das vorhandene Team kommt kampflos weiter
   function poResult(m, depth){
     const a = poSide(m, "a", depth), b = poSide(m, "b", depth), s = poMS(m.id).score || [];
-    const need = Math.ceil(PO_BO / 2), sa = +s[0] || 0, sb = +s[1] || 0;
+    const need = Math.ceil(poBo(m) / 2), sa = +s[0] || 0, sb = +s[1] || 0;
     const byeA = !m.a && !(poMS(m.id).ov || {}).a, byeB = !m.b && !(poMS(m.id).ov || {}).b;
     if (byeA && b) return { a, b, win: b, lose: null, done: true, bye: true };
     if (byeB && a) return { a, b, win: a, lose: null, done: true, bye: true };
@@ -5484,19 +5533,20 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       const t = poTeamOf(k), bye = !m[side] && !(st.ov || {})[side];
       return '<div class="br-row' + (won ? " win" : "") + (r.done && !won && k ? " lose" : "") + (k === PO_OWN ? " own" : "") + '">' +
         '<span class="br-tn" title="' + escapeHtml(t ? t.name : poSrcLabel(m, side)) + '">' + (t ? escapeHtml(t.tag) : '<i>' + (bye ? "Freilos" : "TBD") + '</i>') + '</span>' +
+        (t ? '<span class="br-scout" role="button" tabindex="0" data-br-scoutteam="' + k + '" title="Scouting ' + escapeHtml(t.name) + '">' + SCOUT_ICO + '</span>' : '') +
         '<span class="br-sc">' + (r.done && !r.bye ? sc : (sc ? sc : "")) + '</span></div>';
     };
     const games = (st.games || []).length;
-    return '<button type="button" class="br-match' + (own ? " own" : "") + (r.done ? " done" : "") + '" data-br="' + m.id + '" id="brm-' + m.id + '">' +
+    return '<div role="button" tabindex="0" class="br-match' + (own ? " own" : "") + (r.done ? " done" : "") + '" data-br="' + m.id + '" id="brm-' + m.id + '">' +
       '<span class="br-when">' + poWhen(m) + (games ? ' · ' + games + ' Spiel' + (games > 1 ? 'e' : '') + ' gespeichert' : '') + '</span>' +
-      row("a", r.a, r.sa, r.done && r.win === r.a && r.a) + row("b", r.b, r.sb, r.done && r.win === r.b && r.b) + '</button>';
+      row("a", r.a, r.sa, r.done && r.win === r.a && r.a) + row("b", r.b, r.sb, r.done && r.win === r.b && r.b) + '</div>';
   }
   function poBracketHtml(br){
     const cols = PO_COLS[br];
     let h = '<div class="br-wrap" data-brk="' + br + '"><svg class="br-lines" aria-hidden="true"></svg><div class="br-cols">';
     cols.forEach((label, ci) => {
       const ms = PO_MATCHES.filter(m => m.br === br && m.col === ci);
-      h += '<div class="br-col"><div class="br-colh">' + label + ' <span>(Bo' + PO_BO + ')</span></div><div class="br-colb">';
+      h += '<div class="br-col"><div class="br-colh">' + label + ' <span>(Bo' + (ms[0] ? poBo(ms[0]) : PO_BO) + ')</span></div><div class="br-colb">';
       if (br === "U" && ci === 0) h += '<div class="br-match br-ghost"><span class="br-when">Freilos</span><div class="br-row"><span class="br-tn"><i>–</i></span></div><div class="br-row"><span class="br-tn"><i>–</i></span></div></div>';
       h += ms.map(poMatchBoxHtml).join("") + '</div></div>';
     });
@@ -5532,7 +5582,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       h += '<div class="br-next" data-br="' + next.id + '"><b>Nächstes Match:</b> ' + poMatchName(next) + ' · ' + poWhen(next) + ' · gegen ' + (opp ? escapeHtml(opp.name) : '<i>' + poSrcLabel(next, r.a === PO_OWN ? "b" : "a") + '</i>') + '</div>'; }
     h += '<h3 class="br-title">Upper Bracket</h3>' + poBracketHtml("U");
     h += '<h3 class="br-title">Lower Bracket</h3>' + poBracketHtml("L");
-    if (isAdmin()) h += poTeamsAdminHtml();
+    h += poTeamsAdminHtml();
     el.innerHTML = h;
     requestAnimationFrame(poDrawLines);
   }
@@ -5548,6 +5598,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
         '<input type="text" data-f="name" value="' + escapeHtml(t.name) + '" placeholder="Name">' +
         '<input type="text" data-f="pl" value="' + escapeHtml(t.pl) + '" placeholder="Prime-League-Link">' +
         '<input type="text" data-f="multi" value="' + escapeHtml(t.multi) + '" placeholder="OP.GG-Multisearch-Link">' +
+        '<button type="button" class="btn small" data-br-scoutteam="' + t.key + '">Scouting</button>' +
         '</div>';
     });
     return h + '</div></section>';
@@ -5559,7 +5610,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     const m = poM(mid); if (!m) return;
     const keep = captureFocus(document.getElementById("modalBox"));
     openModalTarget = { kind: "po-match", mid: mid };
-    const r = poResult(m), st = poMS(mid), adm = isAdmin();
+    const r = poResult(m), st = poMS(mid), adm = true;
     const overlay = document.getElementById("modalOverlay"), box = document.getElementById("modalBox");
     box.className = "modal-box br-modal";
     const teamHtml = side => {
@@ -5572,7 +5623,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
           (t.pl ? '<a href="' + escapeHtml(withProtocol(t.pl)) + '" target="_blank" rel="noopener noreferrer"><img src="' + ICON_PRIMELEAGUE + '" alt=""> Prime League</a>' : '') +
           (multi.length ? '<a href="' + escapeHtml(withProtocol(t.multi)) + '" target="_blank" rel="noopener noreferrer"><img src="' + ICON_OPGG + '" alt=""> OP.GG Multi</a>' : '<span class="br-dim">kein Multisearch-Link</span>') +
         '</div>';
-        if (k !== PO_OWN && (r.a === PO_OWN || r.b === PO_OWN)) x += '<button type="button" class="btn small" data-br-scout="' + mid + '">Scouting öffnen</button>';
+        x += '<button type="button" class="btn small" data-br-scoutteam="' + k + '">Scouting öffnen</button>';
       }
       if (adm){
         const ov = (st.ov || {})[side] || "";
@@ -5581,9 +5632,9 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       }
       return x + '</div>';
     };
-    let h = '<div class="modal-head"><h3>' + poMatchName(m) + ' · ' + poWhen(m) + ' · Bo' + PO_BO + '</h3><button class="modal-close" id="modalCloseBtn" type="button">' + ICO.x + '</button></div>';
+    let h = '<div class="modal-head"><h3>' + poMatchName(m) + ' · ' + poWhen(m) + ' · Bo' + poBo(m) + '</h3><button class="modal-close" id="modalCloseBtn" type="button">' + ICO.x + '</button></div>';
     h += '<div class="br-mgrid">' + teamHtml("a") + '<div class="br-mscore">' +
-      (adm ? '<input type="number" min="0" max="' + Math.ceil(PO_BO / 2) + '" data-br-sc="0" value="' + (r.sa || 0) + '"><span>:</span><input type="number" min="0" max="' + Math.ceil(PO_BO / 2) + '" data-br-sc="1" value="' + (r.sb || 0) + '">'
+      (adm ? '<input type="number" min="0" max="' + Math.ceil(poBo(m) / 2) + '" data-br-sc="0" value="' + (r.sa || 0) + '"><span>:</span><input type="number" min="0" max="' + Math.ceil(poBo(m) / 2) + '" data-br-sc="1" value="' + (r.sb || 0) + '">'
            : '<b>' + (r.sa || 0) + '</b><span>:</span><b>' + (r.sb || 0) + '</b>') + '</div>' + teamHtml("b") + '</div>';
     // Spiele
     const games = st.games || [];
@@ -5601,7 +5652,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     const $ = id => document.getElementById(id);
     $("modalCloseBtn").addEventListener("click", closeModal);
     box.querySelectorAll("[data-br-sc]").forEach(inp => inp.addEventListener("change", () => {
-      const v = [0, 1].map(i => Math.max(0, Math.min(Math.ceil(PO_BO / 2), parseInt(box.querySelector('[data-br-sc="' + i + '"]').value, 10) || 0)));
+      const v = [0, 1].map(i => Math.max(0, Math.min(Math.ceil(poBo(m) / 2), parseInt(box.querySelector('[data-br-sc="' + i + '"]').value, 10) || 0)));
       poMut(p => { p.matches[mid] = Object.assign({}, p.matches[mid] || {}, { score: v }); });
     }));
     box.querySelectorAll("[data-br-ov]").forEach(sel => sel.addEventListener("change", () => {
@@ -5611,19 +5662,33 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       if (!(await uiConfirm("Gespeichertes Spiel entfernen?"))) return;
       poMut(p => { const x = p.matches[mid]; if (x && x.games) x.games.splice(+b.dataset.brGdel, 1); });
     }));
-    const sc = box.querySelector("[data-br-scout]"); if (sc) sc.addEventListener("click", () => poOpenScouting(mid));
+    box.querySelectorAll("[data-br-scoutteam]").forEach(b => b.addEventListener("click", () => { closeModal(); poOpenScouting(b.dataset.brScoutteam); }));
     const gl = $("brGameLoad"); if (gl) gl.addEventListener("click", () => poLoadGames(mid));
     const gi = $("brGameId"); if (gi) gi.addEventListener("keydown", e => { if (e.key === "Enter") poLoadGames(mid); });
   }
-  // Scouting: Spieltag für dieses Match anlegen (bzw. vorhandenen nehmen) und den Multisearch-Link vorbereiten
-  function poOpenScouting(mid){
-    const m = poM(mid), r = poResult(m), opp = poTeamOf(r.a === PO_OWN ? r.b : r.a); if (!opp) return;
-    const ex = (state.matchdays || []).find(x => x.poMatch === mid && x.poOpp === opp.key);
-    if (opp.multi) RIOT.link = opp.multi;
-    closeModal();
-    if (ex){ location.hash = "draft/" + encodeURIComponent(ex.id); return; }
-    const id = uid("md");
-    mutateState(s => { s.matchdays = s.matchdays || []; s.matchdays.push({ id: id, label: "Playoffs " + poMatchName(m), date: m.date, time: m.time, opponent: opp.tag, plLink: opp.pl || "", reschedule: [], createdAt: Date.now(), poMatch: mid, poOpp: opp.key }); });
+  // Scouting: pro Team eine eigene Scouting-Seite (wie ein Spieltag, aber nur über die Playoffs erreichbar).
+  // Der Multisearch-Link des Teams wird zum Importieren vorbereitet; Termin = nächstes offenes Match des Teams.
+  function poOpenScouting(teamKey){
+    const t = poTeamOf(teamKey); if (!t) return;
+    const id = "po-" + teamKey;
+    const next = PO_MATCHES.find(m => { const r = poResult(m); return !r.done && (r.a === teamKey || r.b === teamKey); });
+    if (t.multi) RIOT.link = t.multi;
+    mutateState(s => {
+      s.playoffs = s.playoffs || {}; s.playoffs.scout = s.playoffs.scout || [];
+      let md = s.playoffs.scout.find(x => x.id === id);
+      if (!md){ md = { id: id, poTeam: teamKey, reschedule: [], createdAt: Date.now() }; s.playoffs.scout.push(md); }
+      // Schon vorhandenes Scouting übernehmen (z. B. aus einem früher angelegten Spieltag gegen dieses Team),
+      // solange die Team-Scouting-Seite selbst noch leer ist – dann muss nichts neu geladen werden
+      const filled = d => !!(d && d.enemy && Object.keys(d.enemy).some(r => { const e = d.enemy[r] || {}; return e.opgg || e.pl || e.riot || e.plst; }));
+      if (!filled(md.draft)){
+        const tag = String(t.tag || "").toLowerCase();
+        const old = (s.matchdays || []).filter(m => filled(m.draft) && (m.poOpp === teamKey || String(m.opponent || "").trim().toLowerCase() === tag))
+          .sort((x, y) => (y.poOpp === teamKey) - (x.poOpp === teamKey) || ((y.date || "") + (y.time || "")).localeCompare((x.date || "") + (x.time || "")))[0];
+        if (old) md.draft = JSON.parse(JSON.stringify(old.draft));
+      }
+      md.label = "Playoffs · Scouting"; md.opponent = t.tag; md.plLink = t.pl || "";
+      md.date = next ? next.date : (md.date || ""); md.time = next ? next.time : (md.time || "");
+    });
     setTimeout(() => { location.hash = "draft/" + encodeURIComponent(id); }, 30);
   }
   // ---------- Spiele über die Game-ID laden und speichern ----------
@@ -5699,14 +5764,21 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       return '<div class="br-gside side' + tid + '">' + head + (bans.length ? '<div class="br-bans">Bans ' + bans.map(b => '<img src="' + championIconUrl(b) + '" alt="" title="' + escapeHtml(champName(b)) + '">').join("") + '</div>' : '') + rows + '</div>';
     };
     return '<div class="br-game"><div class="br-gh"><b>Spiel ' + (i + 1) + '</b><span>' + escapeHtml(g.id) + ' · ' + mins + ' min' + (g.at ? ' · ' + new Date(g.at).toLocaleDateString("de-DE") : '') + '</span>' +
-      (isAdmin() ? '<button type="button" class="po-x" data-br-gdel="' + i + '" title="Spiel entfernen">' + ICO.x + '</button>' : '') + '</div>' +
+      (true ? '<button type="button" class="po-x" data-br-gdel="' + i + '" title="Spiel entfernen">' + ICO.x + '</button>' : '') + '</div>' +
       '<div class="br-gsides">' + side(100) + side(200) + '</div></div>';
   }
   document.addEventListener("click", e => {
     const v = document.getElementById("viewPlayoffs"); if (!v || !v.contains(e.target)) return;
+    const sct = e.target.closest("[data-br-scoutteam]");
+    if (sct){ e.stopPropagation(); poOpenScouting(sct.dataset.brScoutteam); return; }
     const b = e.target.closest("[data-br],[data-br-teams]"); if (!b) return;
     if (b.hasAttribute("data-br-teams")){ PO_UI.teamsOpen = !PO_UI.teamsOpen; renderPlayoffs(); return; }
     if (CHAMPIONS.length) openPoMatchModal(b.dataset.br); else loadChampions().then(() => openPoMatchModal(b.dataset.br));
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const v = document.getElementById("viewPlayoffs"); if (!v || !v.contains(e.target)) return;
+    if (e.target.matches("[data-br-scoutteam],[data-br]")){ e.preventDefault(); e.target.click(); }
   });
   document.addEventListener("change", e => {
     const row = e.target.closest && e.target.closest("[data-br-team]"); if (!row) return;
@@ -5752,7 +5824,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     draftEl.style.display = "none";
     const headerEl = document.querySelector("header.top");
     if (headerEl) headerEl.classList.remove("live-compact");
-    if (route.view === "draft" && (state.matchdays || []).some(m => m.id === route.id)){
+    if (route.view === "draft" && mdFind(state, route.id)){
       draftEl.style.display = "";
       if (headerEl){ headerEl.style.display = ""; headerEl.classList.toggle("live-compact", draftTab === "live"); }
       renderDraftView(route.id);
