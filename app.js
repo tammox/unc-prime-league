@@ -2905,7 +2905,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       html += '<button type="button" class="toggle-chip' + (on ? " on" : "") + '" data-toggle-player="' + p.id + '">' + (laneById(p.lane) ? '<img class="role-icon" src="' + laneById(p.lane).icon + '" alt="">' : '') + escapeHtml(p.name || "—") + '</button>';
     });
     html += '</div>';
-    if (RIOT.on) html += '<div class="riot-all"><button type="button" class="btn small rc-btn" data-load-everything' + (RIOT.seasonBusy ? ' disabled' : '') + ' title="' + escapeHtml(L("Erst Prime League für alle Spieler, danach Riot für alle", "First Prime League for all players, then Riot for all")) + '">' + L("Alles aktualisieren", "Update everything") + '</button><button type="button" class="btn small rc-btn" data-pl-season="all"' + (RIOT.seasonBusy ? ' disabled' : '') + '>' + L("Prime-League-Daten aller Spieler aktualisieren", "Update Prime League data of all players") + '</button><button type="button" class="btn small rc-btn" data-riot-complete="all"' + (RIOT.seasonBusy ? ' disabled' : '') + ' title="' + escapeHtml(L("Lädt neue Spiele und macht automatisch weiter, bis alles vollständig ist", "Loads new games and keeps going until everything is complete")) + '">' + L("Riot-Daten aller Spieler aktualisieren", "Update Riot data of all players") + '</button>' + (isAdmin() ? '<button type="button" class="btn small rc-btn" data-clear-team' + (RIOT.seasonBusy ? ' disabled' : '') + ' title="' + escapeHtml(L("Alle gespeicherten Riot- und Prime-League-Daten des eigenen Teams löschen", "Delete all stored Riot and Prime League data of your own team")) + '">' + L("Teamdaten leeren", "Clear team data") + '</button>' : '') + '</div>';
+    if (RIOT.on) html += '<div class="riot-all"><button type="button" class="btn small rc-btn" data-load-everything' + (RIOT.seasonBusy || RIOT.plBusy ? ' disabled' : '') + ' title="' + escapeHtml(L("Erst Prime League für alle Spieler, danach Riot für alle", "First Prime League for all players, then Riot for all")) + '">' + L("Alles aktualisieren", "Update everything") + '</button><button type="button" class="btn small rc-btn" data-pl-season="all"' + (RIOT.plBusy ? ' disabled' : '') + '>' + L("Prime-League-Daten aller Spieler aktualisieren", "Update Prime League data of all players") + '</button><button type="button" class="btn small rc-btn" data-riot-complete="all"' + (RIOT.seasonBusy ? ' disabled' : '') + ' title="' + escapeHtml(L("Lädt neue Spiele und macht automatisch weiter, bis alles vollständig ist", "Loads new games and keeps going until everything is complete")) + '">' + L("Riot-Daten aller Spieler aktualisieren", "Update Riot data of all players") + '</button>' + (isAdmin() ? '<button type="button" class="btn small rc-btn" data-clear-team' + (RIOT.seasonBusy ? ' disabled' : '') + ' title="' + escapeHtml(L("Alle gespeicherten Riot- und Prime-League-Daten des eigenen Teams löschen", "Delete all stored Riot and Prime League data of your own team")) + '">' + L("Teamdaten leeren", "Clear team data") + '</button>' : '') + '</div>';
     html += '<div class="champions-grid" id="championsGrid"><span class="champ-loading">Lädt…</span></div>';
 
     container.innerHTML = html;
@@ -3475,10 +3475,17 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   const isoDe = s => { const m = String(s || "").match(/^(\d{4})-(\d{2})-(\d{2})$/); return m ? m[3] + "." + m[2] + "." + m[1] : ""; };
   RIOT.statusKeys = [];
   function riotSetStatus(t){ RIOT.seasonStatus = t; }
+  // Prime League läuft getrennt von Riot (eigene Sperre, eigene Statuszeile, beide stehen oben in der Kopfleiste)
+  RIOT.plBusy = false; RIOT.plStatus = ""; let headLast = "";
+  function plSetStatus(t){ RIOT.plStatus = t || ""; headStatus(headLast); }
   // Statusmeldungen des Riot-Helpers erscheinen nur oben links in der Kopfleiste (auf allen Seiten)
   function headStatus(t){ const el = document.getElementById("riotHeadStatus"); if (!el) return;
+    headLast = t || "";
     // während „Alle Scoutings laden“: Teamfortschritt voranstellen (z. B. „Team 3/9 · FRR · Prime League“)
-    if (t && window.__poPrefix && t.indexOf(window.__poPrefix) !== 0) t = window.__poPrefix + " · " + t; el.textContent = t || ""; el.style.display = t ? "" : "none"; el.classList.remove("flash"); if (t){ void el.offsetWidth; el.classList.add("flash"); } }
+    if (t && window.__poPrefix && t.indexOf("Playoffs-Scouting") !== 0) t = window.__poPrefix + " · " + t;
+    const pt = RIOT.plStatus ? (window.__plPrefix ? window.__plPrefix + " · " : "") + RIOT.plStatus : "";
+    if (pt) t = t ? t + "  |  PL: " + pt : "PL: " + pt;
+    el.textContent = t || ""; el.style.display = t ? "" : "none"; el.classList.remove("flash"); if (t){ void el.offsetWidth; el.classList.add("flash"); } }
   ["status", "seasonStatus"].forEach(f => { let v = RIOT[f] || ""; Object.defineProperty(RIOT, f, { get: () => v, set: t => { v = t; headStatus(t); }, enumerable: true }); });
   // Ziele für Riot-/Prime-League-Daten: Spieler (Schlüssel = Spieler-ID) oder Gegner im Draft (Schlüssel "E~Spieltag~Rolle")
   const isEK = k => String(k).indexOf("E~") === 0;
@@ -3689,16 +3696,16 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     });
   }
   async function plSeason(pids, full){
-    if (RIOT.seasonBusy) return;
+    if (RIOT.plBusy) return;
     RIOT.statusKeys = pids.slice();
     await loadChampions();
     const list = [];
     const season = plSeasonId();
     // Aktualisieren = nur die laufende Saison laden, "Gesamt" wird daraus fortgeschrieben; "Neu laden" (full) oder fehlende Gesamtdaten / neue Saison = alles laden
     pids.forEach(id => { const t = tgtGet(id), u = t && parsePlUserId(t.pl); if (u){ const old = t.obj.plst; list.push({ id: id, userId: u, all: !!(full || !old || !old.all || old.season !== season) }); } });
-    if (!list.length){ const m = L("Kein Prime-League-Profil eingetragen.", "No Prime League profile set."); riotSetStatus(m); return [m]; }
-    if (!season){ const m = L("Aus dem Prime-League-Teamlink konnte keine Saison-ID gelesen werden.", "Could not read a season ID from the Prime League team link."); riotSetStatus(m); return [m]; }
-    RIOT.seasonBusy = true; riotSetStatus(L("Starte Prime League …", "Starting Prime League …")); render();
+    if (!list.length){ const m = L("Kein Prime-League-Profil eingetragen.", "No Prime League profile set."); plSetStatus(m); return [m]; }
+    if (!season){ const m = L("Aus dem Prime-League-Teamlink konnte keine Saison-ID gelesen werden.", "Could not read a season ID from the Prime League team link."); plSetStatus(m); return [m]; }
+    RIOT.plBusy = true; plSetStatus(L("Starte Prime League …", "Starting Prime League …")); render();
     const msgs = [], byKey = {}, byName = {};
     CHAMPIONS.forEach(c => { if (c.key) byKey[c.key] = c.id; byName[champNorm(c.name)] = c.id; });
     try {
@@ -3709,7 +3716,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
         const reader = resp.body.getReader(), dec = new TextDecoder(); let buf = "";
         const handle = o => {
           const nm = tgtName(o.id);
-          if (o.t === "p") riotSetStatus(nm + ": Prime League " + o.step + " …");
+          if (o.t === "p") plSetStatus(nm + ": Prime League " + o.step + " …");
           else if (o.t === "r"){
             if (o.error){ msgs.push(nm + ": " + o.error); return; }
             tgtMutate(o.id, q => {
@@ -3738,16 +3745,16 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
           let i; while ((i = buf.indexOf("\n")) >= 0){ const line = buf.slice(0, i); buf = buf.slice(i + 1); if (line.trim()) handle(JSON.parse(line)); }
         }
       }
-      RIOT.seasonBusy = false;
-      riotSetStatus(msgs.join(" · "));
+      RIOT.plBusy = false;
+      plSetStatus(msgs.join(" · "));
       RIOT.fx = "card";
-    } catch (e){ RIOT.seasonBusy = false; riotSetStatus(L("Abruf unterbrochen. Bereits gespeicherte Daten bleiben erhalten.", "Load interrupted. Data already saved is kept.")); }
+    } catch (e){ RIOT.plBusy = false; plSetStatus(L("Abruf unterbrochen. Bereits gespeicherte Daten bleiben erhalten.", "Load interrupted. Data already saved is kept.")); }
     render(); fadeIn([].slice.call(document.querySelectorAll(".rc-pl")), 8);
     return msgs;
   }
   const PASTE_ICON = _ico('<rect x="6" y="5" width="12" height="16"/><path d="M9 5V3h6v2M9 11h6M9 15h6"/>', 2.2);
   const REF_ICON = _ico('<path d="M20 11a8 8 0 1 0-2 6"/><path d="M20 4v7h-7"/>', 2.5);
-  const refBtn = (attr, pid, title) => '<button type="button" class="rc-ref" ' + attr + '="' + pid + '"' + (RIOT.seasonBusy ? " disabled" : "") + ' title="' + escapeHtml(title) + '">' + REF_ICON + '</button>';
+  const refBtn = (attr, pid, title) => '<button type="button" class="rc-ref" ' + attr + '="' + pid + '"' + ((attr === "data-pl-season" ? RIOT.plBusy : RIOT.seasonBusy) ? " disabled" : "") + ' title="' + escapeHtml(title) + '">' + REF_ICON + '</button>';
   // Rang abkürzen: Buchstaben + Zahl (Diamond I -> D1, Bronze IV -> B4, Master -> M, Grandmaster -> GM)
   const RANK_ABBR = { iron: "Ir", bronze: "B", silver: "S", gold: "G", platinum: "P", emerald: "E", diamond: "D", master: "M", grandmaster: "GM", challenger: "C" };
   function rankShort(rank){
@@ -3826,7 +3833,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     }).join("");
     const seg = plSegHtml(key);
     const plUpd = (!compact && RIOT.on && parsePlUserId(isEK(key) ? p.pl : p.plUser)) ? refBtn("data-pl-season", key, L("Prime League aktualisieren (laufende Saison, Gesamt wird fortgeschrieben)", "Update Prime League (current season, all-time is carried forward)")) : "";
-    const plFull = (plUpd && isAdmin()) ? '<button type="button" class="rc-reset" data-pl-full="' + escapeHtml(key) + '"' + (RIOT.seasonBusy ? " disabled" : "") + ' title="' + escapeHtml(L("Saison und Gesamt komplett neu von Prime League laden", "Reload season and all-time completely from Prime League")) + '">' + L("Neu laden", "Reload") + '</button>' : "";
+    const plFull = (plUpd && isAdmin()) ? '<button type="button" class="rc-reset" data-pl-full="' + escapeHtml(key) + '"' + (RIOT.plBusy ? " disabled" : "") + ' title="' + escapeHtml(L("Saison und Gesamt komplett neu von Prime League laden", "Reload season and all-time completely from Prime League")) + '">' + L("Neu laden", "Reload") + '</button>' : "";
     const ctl = '<span class="rc-plctl">' + seg + plFull + plUpd + plRef + '</span>';
     if (!rows) return '<div class="rc-pl"><div class="rc-pl-head' + '">' + plIcon + '<b>Prime League</b>' + ctl + '</div><span class="rc-plhint">' + (mode === "all" ? L("Gesamtdaten fehlen: über das Einfügen-Symbol eintragen.", "All-time data missing: add it with the paste icon.") : L("Keine Spiele in dieser Saison.", "No games this season.")) + '</span></div>';
     return '<div class="rc-pl"><div class="rc-pl-head' + '">' + plIcon + '<b>Prime League</b>' + ctl + '</div>' +
@@ -3882,7 +3889,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   });
   // Alles laden: immer zuerst Prime League für alle, danach Riot für alle
   document.addEventListener("click", async ev => {
-    const b = ev.target.closest && ev.target.closest("[data-load-everything]"); if (!b || RIOT.seasonBusy) return;
+    const b = ev.target.closest && ev.target.closest("[data-load-everything]"); if (!b || RIOT.seasonBusy || RIOT.plBusy) return;
     const ids = activePlayers().map(p => p.id);
     const withPl = ids.filter(id => { const p = (state.players || []).find(x => x.id === id); return p && parsePlUserId(p.plUser); });
     if (withPl.length) await plSeason(withPl);
@@ -3925,7 +3932,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     rcModalRefresh();
   });
   document.addEventListener("click", async ev => {
-    const b = ev.target.closest && ev.target.closest("[data-scout-upd],[data-scout-full]"); if (!b || RIOT.seasonBusy) return;
+    const b = ev.target.closest && ev.target.closest("[data-scout-upd],[data-scout-full]"); if (!b || RIOT.seasonBusy || RIOT.plBusy) return;
     const full = b.hasAttribute("data-scout-full"), k = b.getAttribute(full ? "data-scout-full" : "data-scout-upd"), t = tgtGet(k); if (!t) return;
     const o = t.obj;
     if (full){
@@ -3979,12 +3986,12 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     setTimeout(() => $("swOpgg").focus(), 50);
   }
   document.addEventListener("click", ev => {
-    const b = ev.target.closest && ev.target.closest("[data-pl-season]"); if (!b) return;
+    const b = ev.target.closest && ev.target.closest("[data-pl-season]"); if (!b || RIOT.plBusy) return;
     const v = b.dataset.plSeason;
     plSeason(v === "all" ? activePlayers().map(p => p.id) : [v]);
   });
   document.addEventListener("click", ev => {
-    const b = ev.target.closest && ev.target.closest("[data-pl-full]"); if (!b || RIOT.seasonBusy) return;
+    const b = ev.target.closest && ev.target.closest("[data-pl-full]"); if (!b || RIOT.plBusy) return;
     plSeason([b.dataset.plFull], true);
   });
   document.addEventListener("click", ev => {
@@ -4764,7 +4771,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       return '<div class="scout-actions">' +
         (RIOT.on && og ? '<button class="btn small scout-act" type="button" data-scout-riot="' + k + '"' + dis + ' title="' + escapeHtml(L("Nur neue Riot-Spiele laden", "Load only new Riot games")) + '">' + L("Riot aktualisieren", "Update Riot") + '</button>' : '') +
         (RIOT.on && (og || pl) ? '<button class="btn small scout-act" type="button" data-scout-full="' + k + '"' + dis + ' title="' + escapeHtml(L("Alles komplett neu laden (Riot und Prime League)", "Reload everything (Riot and Prime League)")) + '">' + L("Neu laden", "Reload") + '</button>' : '') +
-        (RIOT.on && pl ? '<button class="btn small scout-act" type="button" data-pl-season="' + k + '"' + dis + ' title="' + escapeHtml(L("Nur die Prime-League-Daten neu laden", "Reload only the Prime League data")) + '">' + L("PL aktualisieren", "Update PL") + '</button>' : '') +
+        (RIOT.on && pl ? '<button class="btn small scout-act" type="button" data-pl-season="' + k + '"' + (RIOT.plBusy ? " disabled" : "") + ' title="' + escapeHtml(L("Nur die Prime-League-Daten neu laden", "Reload only the Prime League data")) + '">' + L("PL aktualisieren", "Update PL") + '</button>' : '') +
         '<button class="btn small scout-act" type="button" data-pl-paste="' + k + '" title="' + escapeHtml(L("Prime-League-Daten aus dem Profil einfügen", "Paste Prime League data from the profile")) + '">' + L("PL einfügen", "Paste PL") + '</button>' +
         '<button class="btn small scout-act" type="button" data-scout-swap="' + k + '" title="' + escapeHtml(L("Anderen Spieler auf dieser Position eintragen (neuer OP.GG- und Prime-League-Link)", "Put another player on this position (new OP.GG and Prime League link)")) + '">' + L("Spieler tauschen", "Swap player") + '</button>' +
       '</div>';
@@ -5563,7 +5570,7 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
         setTimeout(() => {
           draftEditingLinks.delete(role + ":" + field); draftSetEnemyField(mdId0, role, field, val);
           // neuer Prime-League-Link: Daten direkt laden (nur lokal mit Helfer)
-          if (field === "pl" && RIOT.on && !RIOT.seasonBusy) setTimeout(() => plSeason([tkey(mdId0, role)]), 50);
+          if (field === "pl" && RIOT.on && !RIOT.plBusy) setTimeout(() => plSeason([tkey(mdId0, role)]), 50);
         }, 0);
       }
       return;
@@ -5764,9 +5771,13 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       ? '<button type="button" class="btn small" data-br-stop>Abbrechen</button><span>' + escapeHtml(PO_RUN.txt) + '</span>'
       : (() => { const o = poTeamOrder(), tags = h => o.filter(x => x.key !== PO_OWN && x.half === h).map(x => x.tag).join(", ");
           const b = (h, lbl, tt) => '<button type="button" class="btn small" data-br-loadall="' + h + '"' + (RIOT.on ? "" : " disabled") + ' title="' + escapeHtml(tt) + '">' + lbl + '</button>';
-          return b("top", "Obere Hälfte laden", "Eigenes Team und nach Nähe: " + tags("top")) + b("bottom", "Untere Hälfte laden", "Nach Bracket-Reihenfolge: " + tags("bottom")) +
-            b("", "Alle Scoutings laden", "Erst Prime League, dann Riot für alle Teams, die nächsten Gegner zuerst; Teams ohne Einträge werden übersprungen"); })() +
-        '<span>' + (RIOT.on ? nScout + " Scouting-Seiten" + (PO_RUN.txt ? " · zuletzt: " + escapeHtml(PO_RUN.txt) : "") : "nur lokal mit laufendem Riot-Helfer") + '</span>') + '</div>';
+          return b("top", "Riot: obere Hälfte", "Nur Riot. Eigenes Team und nach Nähe: " + tags("top")) + b("bottom", "Riot: untere Hälfte", "Nur Riot. Nach Bracket-Reihenfolge: " + tags("bottom")) +
+            b("", "Riot: alle", "Nur Riot für alle Teams, die nächsten Gegner zuerst; Teams ohne Einträge werden übersprungen"); })() +
+        '<span>' + (RIOT.on ? "Riot · " + nScout + " Scouting-Seiten" + (PO_RUN.txt ? " · zuletzt: " + escapeHtml(PO_RUN.txt) : "") : "nur lokal mit laufendem Riot-Helfer") + '</span>') + '</div>';
+    h += '<div class="br-loadall">' + (PL_RUN.on
+      ? '<button type="button" class="btn small" data-br-plstop>PL abbrechen</button><span>Prime League: ' + escapeHtml(PL_RUN.txt) + '</span>'
+      : ['top', 'bottom', ''].map(hf => '<button type="button" class="btn small" data-br-plall="' + hf + '"' + (RIOT.on ? "" : " disabled") + ' title="Nur Prime-League-Daten laden, unabhängig von Riot (kann parallel zu einem Riot-Lauf laufen)">' + (hf === "top" ? "PL: obere Hälfte" : hf === "bottom" ? "PL: untere Hälfte" : "PL: alle") + '</button>').join("") +
+        '<span>' + (RIOT.on ? (PL_RUN.txt ? "Prime League zuletzt: " + escapeHtml(PL_RUN.txt) : "Prime League separat") : "nur lokal mit laufendem Riot-Helfer") + '</span>') + '</div>';
     h += '<h3 class="br-title">Upper Bracket</h3>' + poBracketHtml("U");
     h += '<h3 class="br-title">Lower Bracket</h3>' + poBracketHtml("L");
     h += poTeamsAdminHtml();
@@ -5792,6 +5803,41 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
       return { key: t.key, tag: t.tag, j: j, col: lf ? lf.col : -1, idx: lf ? PO_MATCHES.indexOf(lf) : 999, side: lf && lf.a && lf.a.t === t.key ? 0 : 1, half: !semi || !ownSemi || semi === ownSemi ? "top" : "bottom" };
     }).sort((a, b) => a.j - b.j || b.col - a.col || a.idx - b.idx || a.side - b.side);
   }
+  // Scouting-Seiten mit eingetragenen Spielern (eigenes Team vorne), sortiert nach Nähe im Bracket, optional nur eine Hälfte
+  function poCollectPages(half){
+    const order = poTeamOrder(), rank = {}; order.forEach((o, i) => { rank[o.key] = i; });
+    const inHalf = k => !half || k === PO_OWN ? (!half || half === "top") : ((order.find(o => o.key === k) || {}).half === half);
+    const pages = ((state.playoffs || {}).scout || []).map(md => {
+      const d = getDraftFor(md), roles = LANES.map(l => l.id).filter(r => { const e = d.enemy[r] || {}; return parseOpgg(e.opgg) || parsePrimeLeague(e.pl); });
+      return { md: md, roles: roles, og: roles.filter(r => parseOpgg(d.enemy[r].opgg)), pl: roles.filter(r => parsePrimeLeague(d.enemy[r].pl)) };
+    }).filter(x => x.roles.length && x.md.poTeam && inHalf(x.md.poTeam))
+      .sort((a, b) => (rank[a.md.poTeam] ?? 999) - (rank[b.md.poTeam] ?? 999));
+    // eigenes Team (Spielerübersicht) gehört immer dazu
+    const own = activePlayers().filter(p => parseOpgg(p.opgg || "") || parsePlUserId(p.plUser));
+    if (own.length){ for (let i = pages.length - 1; i >= 0; i--) if (pages[i].md.poTeam === PO_OWN) pages.splice(i, 1); }
+    if (own.length && inHalf(PO_OWN)) pages.unshift({ own: true, md: { poTeam: PO_OWN }, pl: own.filter(p => parsePlUserId(p.plUser)).map(p => p.id), og: own.filter(p => parseOpgg(p.opgg || "")).map(p => p.id) });
+    return pages;
+  }
+  const PL_RUN = { on: false, stop: false, txt: "" };
+  // Nur Prime League für alle Teams (läuft unabhängig von Riot, auch parallel zu einem Riot-Lauf)
+  async function poLoadAllPl(half){
+    if (PL_RUN.on || !RIOT.on) return;
+    const pages = poCollectPages(half).filter(x => x.pl.length);
+    if (!pages.length){ plSetStatus("keine Seite mit Prime-League-Links gefunden."); return; }
+    PL_RUN.on = true; PL_RUN.stop = false;
+    const name = x => { if (x.own) return (poTeamOf(PO_OWN) || {}).tag; const t = poTeamOf(x.md.poTeam); return t ? t.tag : x.md.opponent || "?"; };
+    const rr = () => { if (getRoute().view === "playoffs") renderPlayoffs(); };
+    try {
+      for (let i = 0; i < pages.length && !PL_RUN.stop; i++){
+        const x = pages[i];
+        while (RIOT.plBusy) await new Promise(r => setTimeout(r, 500));
+        PL_RUN.txt = "Team " + (i + 1) + "/" + pages.length + " · " + name(x); window.__plPrefix = PL_RUN.txt; rr();
+        await plSeason(x.own ? x.pl : x.pl.map(r => tkey(x.md.id, r)));
+      }
+      PL_RUN.txt = PL_RUN.stop ? "abgebrochen." : "fertig, " + pages.length + " Teams.";
+    } catch (e){ PL_RUN.txt = "Fehler: " + (e.message || e); }
+    window.__plPrefix = ""; PL_RUN.on = false; plSetStatus(PL_RUN.txt); rr();
+  }
   async function poLoadAllScouting(half){
     if (PO_RUN.on || !RIOT.on) return;
     const order = poTeamOrder(), rank = {}; order.forEach((o, i) => { rank[o.key] = i; });
@@ -5815,31 +5861,17 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
     }
     window.__poPrefix = ""; PO_RUN.on = false;
     if (PO_RUN.stop){ riotSetStatus("Playoffs-Scouting: abgebrochen."); renderPlayoffs(); return; }
-    const pages = ((state.playoffs || {}).scout || []).map(md => {
-      const d = getDraftFor(md), roles = LANES.map(l => l.id).filter(r => { const e = d.enemy[r] || {}; return parseOpgg(e.opgg) || parsePrimeLeague(e.pl); });
-      return { md: md, roles: roles, og: roles.filter(r => parseOpgg(d.enemy[r].opgg)), pl: roles.filter(r => parsePrimeLeague(d.enemy[r].pl)) };
-    }).filter(x => x.roles.length && x.md.poTeam && inHalf(x.md.poTeam))
-      .sort((a, b) => (rank[a.md.poTeam] ?? 999) - (rank[b.md.poTeam] ?? 999));
-    // eigenes Team (Spielerübersicht) gehört immer dazu
-    const own = activePlayers().filter(p => parseOpgg(p.opgg || "") || parsePlUserId(p.plUser));
-    if (own.length){ for (let i = pages.length - 1; i >= 0; i--) if (pages[i].md.poTeam === PO_OWN) pages.splice(i, 1); }
-    if (own.length && inHalf(PO_OWN)) pages.unshift({ own: true, md: { poTeam: PO_OWN }, pl: own.filter(p => parsePlUserId(p.plUser)).map(p => p.id), og: own.filter(p => parseOpgg(p.opgg || "")).map(p => p.id) });
+    const pages = poCollectPages(half);
     if (!pages.length){ riotSetStatus("Playoffs: keine Scouting-Seite mit eingetragenen Spielern gefunden."); return; }
     PO_RUN.on = true; PO_RUN.stop = false;
     const name = x => { if (x.own) return (poTeamOf(PO_OWN) || {}).tag + " (eigenes Team)"; const t = poTeamOf(x.md.poTeam); return t ? t.tag : x.md.opponent || "?"; };
     const step = t => { PO_RUN.txt = t; window.__poPrefix = ""; riotSetStatus("Playoffs-Scouting: " + t); if (PO_RUN.on && !/^(fertig|abgebrochen|Fehler)/.test(t)) window.__poPrefix = "Playoffs-Scouting " + t; if (getRoute().view === "playoffs") renderPlayoffs(); };
     const wait = async () => { while (RIOT.seasonBusy || RIOT.busy) await new Promise(r => setTimeout(r, 500)); };
     try {
-      // 1) Prime League für alle Teams
-      for (let i = 0; i < pages.length && !PO_RUN.stop; i++){
-        const x = pages[i]; if (!x.pl.length) continue;
-        step("Team " + (i + 1) + "/" + pages.length + " · " + name(x) + " · Prime League (Schritt 1/2)");
-        await wait(); await plSeason(x.own ? x.pl : x.pl.map(r => tkey(x.md.id, r)));
-      }
-      // 2) Riot für alle Teams: Rang/Mastery, dann alle Saisonspiele
+      // Nur Riot (Prime League hat eigene Knöpfe „PL: …“): Rang/Mastery, dann alle Saisonspiele
       for (let i = 0; i < pages.length && !PO_RUN.stop; i++){
         const x = pages[i]; if (!x.og.length) continue;
-        step("Team " + (i + 1) + "/" + pages.length + " · " + name(x) + " · Riot (Schritt 2/2)");
+        step("Team " + (i + 1) + "/" + pages.length + " · " + name(x) + " · Riot");
         if (!x.own){ await wait(); await riotScout(x.md.id, "refresh"); }
         await wait(); await riotComplete(x.own ? x.og : x.og.map(r => tkey(x.md.id, r)));
       }
@@ -6054,6 +6086,8 @@ const ICON_NOBAN = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAA
   }
   document.addEventListener("click", e => {
     const v = document.getElementById("viewPlayoffs"); if (!v || !v.contains(e.target)) return;
+    if (e.target.closest("[data-br-plall]")){ poLoadAllPl(e.target.closest("[data-br-plall]").dataset.brPlall || ""); return; }
+    if (e.target.closest("[data-br-plstop]")){ PL_RUN.stop = true; PL_RUN.txt = "wird nach dem aktuellen Team abgebrochen …"; renderPlayoffs(); return; }
     if (e.target.closest("[data-br-loadall]")){ poLoadAllScouting(e.target.closest("[data-br-loadall]").dataset.brLoadall || ""); return; }
     if (e.target.closest("[data-br-stop]")){ PO_RUN.stop = true; step0(); return; }
     const sct = e.target.closest("[data-br-scoutteam]");
