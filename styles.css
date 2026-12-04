@@ -3338,3 +3338,18 @@ button, input, select, textarea { font-family: inherit; }
 .br-scout svg { width: 12px; height: 12px; }
 .br-trow { grid-template-columns: 90px 1fr 1.3fr 1.6fr auto; }
 .nav-links .back-link + .back-link { margin-left: 14px; }
+.scout-pl-quick { margin: 6px 0 2px; }
+.br-loadall { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: -4px 0 8px; font-size: .85rem; color: var(--text-dim); }
+
+/* Prime-League-Teamprofil neben dem OP.GG-Symbol in der Draft-Überschrift */
+.draft-title .pl-link.team-pl { width: 40px; height: 40px; margin-left: -6px; }
+.draft-title .pl-link.team-pl img { width: 30px; height: 30px; }
+
+/* Playoff-Karte auf der Hauptseite */
+.po-card-body { padding: 4px 0 2px; display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.po-follow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.po-follow-l { font-weight: 700; }
+.po-cand { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--line, #444); background: var(--bg); color: inherit; font: inherit; font-weight: 700; cursor: pointer; border-radius: 4px; }
+.po-cand:hover { border-color: var(--accent); }
+.po-cand svg, .po-cand img { width: 13px; height: 13px; }
+.po-or { opacity: .6; font-size: 12px; }
