@@ -3353,3 +3353,28 @@ button, input, select, textarea { font-family: inherit; }
 .po-cand:hover { border-color: var(--accent); }
 .po-cand svg, .po-cand img { width: 13px; height: 13px; }
 .po-or { opacity: .6; font-size: 12px; }
+
+/* Playoffs: eigene Matches als Liste (statt Bracket) */
+.po-mlist { display: flex; flex-direction: column; gap: 8px; max-width: 900px; }
+.po-mrow { display: grid; grid-template-columns: minmax(180px, 1.2fr) 1.4fr 90px auto; align-items: center; gap: 14px; padding: 10px 14px; border: 1px solid var(--line, #333); background: rgba(0,0,0,.25); cursor: pointer; }
+.po-mrow:hover { border-color: var(--accent); }
+.po-mrow.open { border-left: 3px solid var(--accent); }
+.po-mrow.won { border-left: 3px solid #4caf50; }
+.po-mrow.lost { border-left: 3px solid #c0392b; opacity: .85; }
+.po-mr-round { display: flex; flex-direction: column; font-weight: 700; }
+.po-mr-round small { font-weight: 400; opacity: .7; font-size: 12px; margin-top: 2px; }
+.po-mr-score { font-size: 15px; }
+.po-mr-st { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; opacity: .8; }
+.po-mrow.won .po-mr-st { color: #4caf50; opacity: 1; }
+.po-mrow.lost .po-mr-st { color: #e57373; opacity: 1; }
+.po-madd { margin: 12px 0 4px; }
+.po-mform { display: grid; grid-template-columns: 1.4fr 1fr .8fr .7fr 1.6fr; gap: 10px; margin: 6px 0 12px; }
+.po-mform label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.po-mform input, .po-mform select { width: 100%; }
+.po-mnew { display: flex; gap: 8px; flex-wrap: wrap; margin: -4px 0 12px; }
+.po-mnew input { flex: 1 1 160px; }
+.po-mdel { margin-top: 14px; text-align: right; }
+.br-tnew { margin-top: 10px; }
+@media (max-width: 760px){ .po-mrow { grid-template-columns: 1fr auto; } .po-mform { grid-template-columns: 1fr 1fr; } }
+.po-mnew-l { align-self: center; font-size: 12px; font-weight: 700; }
+.br-trow .po-x { align-self: center; }
